@@ -49,7 +49,7 @@ Absent fields are omitted, not written as null.
   "spawn": {
     "kind": "agent",              // "agent" | "workflow" | "session"
     "phase": "post",              // "pre" (PreToolUse) | "post" (PostToolUse) | "failed" (PostToolUseFailure)
-    "agentId": "a4c0…",           // agent: tool_response.agentId
+    "agentId": "a111…",           // agent: tool_response.agentId
     "subagentType": "Explore",    // agent: tool_input.subagent_type
     "description": "Example subagent", // agent: tool_input.description, max 120
     "status": "async_launched",   // agent/workflow: tool_response.status
@@ -59,8 +59,8 @@ Absent fields are omitted, not written as null.
     "childAppId": "local_bbbb…",  // session: parsed from the response text
     "title": "Example child task", // session: tool_input.title or parsed from the response text
     "name": "child-task",    // session: tool_input.name or parsed
-    "proposalId": "task_0a65…",   // session: tool_input.proposal_id (starting a card proposed earlier)
-    "taskId": "task_0a65…",       // session: parsed from a "Proposed … (task_id: …)" response.
+    "proposalId": "task_0000…",   // session: tool_input.proposal_id (starting a card proposed earlier)
+    "taskId": "task_0000…",       // session: parsed from a "Proposed … (task_id: …)" response.
                                   // workflow: tool_response.taskId, the id used in background_tasks
     "promptHash": "9f2c…",        // session: sha1 of tool_input.prompt, trimmed. The prompt itself is not stored.
     "started": true               // session: true only when the response text says "Started session"
@@ -73,7 +73,7 @@ Absent fields are omitted, not written as null.
   //   group of sessions (…): C:\…\side-session-notes\local_<id>
   "child": {
     "taskHash": "9f2c…",          // sha1 of the text between "Task:" and the "Shared notes folder" line, trimmed
-    "groupAppId": "local_e348…",  // from the side-session-notes path: app id of the root of this group
+    "groupAppId": "local_aaaa…",  // from the side-session-notes path: app id of the root of this group
     "firstLine": "first line of the task, max 120"   // also used as "prompt" for these events
   },
 
@@ -89,7 +89,7 @@ Absent fields are omitted, not written as null.
   "start": { "source": "startup" },                       // SessionStart
   "end": { "reason": "…" },                               // SessionEnd
   "fail": { "error": "max 160 chars" },                   // StopFailure
-  "bg": [ { "id": "a35d…", "type": "subagent", "status": "running" } ],   // Stop / SubagentStop background_tasks
+  "bg": [ { "id": "a999…", "type": "subagent", "status": "running" } ],   // Stop / SubagentStop background_tasks
   "task": { "id": "…", "subject": "max 120", "teammate": "…", "team": "…" } // TaskCreated/Completed, TeammateIdle
 }
 ```
@@ -107,8 +107,9 @@ Absent fields are omitted, not written as null.
 ### Tool summaries (the secrets rule)
 
 Tool inputs can contain secrets. Only `tool.summary` is stored: one line, at most **100 characters**,
-built from one known field per tool and then redacted. Nothing from `tool_response` is stored except
-the spawn fields above.
+built from one known field per tool and then redacted. For a failed call, `tool.error` is stored too:
+at most 160 characters of the error text, redacted the same way. Nothing else from `tool_response` is
+stored except the spawn fields above.
 
 | Tool | Field used |
 |---|---|
@@ -133,11 +134,27 @@ titles and descriptions), replaces each of these with `[redacted]`:
 - any unbroken run of 32+ characters from `[A-Za-z0-9_\-+=]` that mixes letters and digits and is not
   a session id (a uuid, with or without the `local_` prefix). Slashes break a run, so file paths
   survive.
+- the value after a flag whose name ends in password, secret, token, api key, access key,
+  authorization, bearer, pass or pwd: `--token x`, `--api-key x`, `-Password x`
+- the text given to `ConvertTo-SecureString`
+- the password in `curl -u name:password` and in `scheme://name:password@host`
+- the same key and value shapes when the JSON is escaped inside a string
+
+Only the first 4,000 characters of any text are examined, and every pattern is bounded, so a very long
+input cannot stall the server.
 
 This is a best-effort filter, not a guarantee: a short secret typed straight into a command, with no
 recognisable key name, would be stored in that command's 100-character summary.
 
 `PostToolBatch` events are dropped: they only repeat tool calls already seen one by one.
+
+### Paths from hook payloads
+
+Anyone who can reach the port can post a hook event, so a path in one is not trusted. A transcript
+file or a workflow's transcript folder is opened only when it lies inside Claude Code's own folder
+(`CLAUDE_CONFIG_DIR`, else `~/.claude`) or a folder named in `CCDASH_TRANSCRIPT_ROOTS`
+(`lib/paths.mjs`, `isAllowedPath`). Network paths (`\\host\share`) and device paths are never
+opened. A node whose path is refused simply has no token figures.
 
 ---
 
@@ -258,7 +275,7 @@ still answers `200` to) posts that carry an `Origin` header, so a web page canno
   "waitingSince": null,
   "link": "hook",                  // hook | inferred | confirmed | none   (how the parent was found)
   "sid": "11111111-…",             // Claude Code session id this node lives in ("" for a placeholder)
-  "appId": "local_e348…",          // the app's id when known, else ""
+  "appId": "local_aaaa…",          // the app's id when known, else ""
   "cwd": "C:\\…",
   "tokens": {                      // null when no transcript figure exists yet
     "in": 4, "out": 459, "cw": 19747, "cr": 59603,

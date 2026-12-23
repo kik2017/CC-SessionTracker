@@ -1,6 +1,6 @@
 {
   "name": "cc-dashboard",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A live tree of your Claude Code sessions, subagents and workflows, on your own computer. Unofficial.",
   "type": "module",
   "license": "MIT",

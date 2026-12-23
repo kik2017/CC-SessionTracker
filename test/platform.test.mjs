@@ -181,7 +181,7 @@ test('a settings file that cannot be read as JSON is left alone', () => {
   fs.writeFileSync(file, '{ "model": ');
   const result = node(env, path.join(root, 'hooks.mjs'), 'install');
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /Nothing was changed/);
+  assert.match(result.stderr, /Your settings file was not changed/);
   assert.equal(fs.readFileSync(file, 'utf8'), '{ "model": ');
   assert.equal(backups(file).length, 0);
 });
