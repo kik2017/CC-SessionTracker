@@ -4,6 +4,14 @@
   "description": "A live tree of your Claude Code sessions, subagents and workflows, on your own computer. Unofficial.",
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kik2017/CC-SessionTracker.git"
+  },
+  "homepage": "https://github.com/kik2017/CC-SessionTracker#readme",
+  "bugs": {
+    "url": "https://github.com/kik2017/CC-SessionTracker/issues"
+  },
   "engines": {
     "node": ">=20"
   },

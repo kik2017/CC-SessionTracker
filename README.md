@@ -31,7 +31,7 @@ Sessions appear at their next event, including sessions that were already open.
 ### 1. Portable package (nothing else to install)
 
 Download the archive for your computer from the
-[latest release](https://github.com/OWNER/REPO/releases/latest). It holds the official Node.js
+[latest release](https://github.com/kik2017/CC-SessionTracker/releases/latest). It holds the official Node.js
 program, the dashboard and a launcher.
 
 | Computer | File |
@@ -79,8 +79,8 @@ your own Node.js with one of the two ways below.
 The same on Windows, macOS and Linux (`npx` needs git installed for this):
 
 ```sh
-npx github:OWNER/REPO hooks install
-npx github:OWNER/REPO --open
+npx github:kik2017/CC-SessionTracker hooks install
+npx github:kik2017/CC-SessionTracker --open
 ```
 
 `npx` keeps the program in npm's cache, which can be cleared at any time. So in this case
@@ -89,7 +89,7 @@ npx github:OWNER/REPO --open
 ### 3. With Node.js 20 or newer: clone
 
 ```sh
-git clone https://github.com/OWNER/REPO.git cc-dashboard
+git clone https://github.com/kik2017/CC-SessionTracker.git cc-dashboard
 cd cc-dashboard
 node hooks.mjs install
 node server.mjs
@@ -105,7 +105,7 @@ cc-dashboard hooks show | install | remove [--port N]
 cc-dashboard --help | --version
 ```
 
-Here `cc-dashboard` stands for `.\cc-dashboard.cmd`, `./cc-dashboard`, `npx github:OWNER/REPO` or
+Here `cc-dashboard` stands for `.\cc-dashboard.cmd`, `./cc-dashboard`, `npx github:kik2017/CC-SessionTracker` or
 `node cli.mjs`. If you use `--port`, give the same number to `hooks install`, or the hooks will keep
 sending to 58431.
 
