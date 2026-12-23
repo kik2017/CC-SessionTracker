@@ -1,0 +1,28 @@
+{
+  "name": "cc-dashboard",
+  "version": "0.1.0",
+  "description": "A live tree of your Claude Code sessions, subagents and workflows, on your own computer. Unofficial.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "cc-dashboard": "cli.mjs"
+  },
+  "files": [
+    "cli.mjs",
+    "server.mjs",
+    "hooks.mjs",
+    "hook-forward.mjs",
+    "lib/",
+    "public/",
+    "SCHEMA.md",
+    "FINDINGS.md"
+  ],
+  "scripts": {
+    "start": "node cli.mjs start",
+    "test": "node --test",
+    "package": "node scripts/package.mjs"
+  }
+}

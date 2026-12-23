@@ -1,0 +1,870 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sessions</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #1b1d21; --panel: #22252a; --hover: #272b31; --sel: #2e3642; --line: #353a42;
+  --text: #eceef1; --muted: #9ba2ac; --blue: #63adff; --amber: #f5b031; --red: #ff7070;
+  --slate: #3b4a70; --guide: #4a505a; --top: 48px;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.4 system-ui, "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; }
+button { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 3px 9px; cursor: pointer; }
+button:hover:not(:disabled) { background: var(--sel); }
+button:disabled { cursor: default; color: var(--muted); }
+:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+svg { width: 14px; height: 14px; flex: none; }
+
+#top { position: sticky; top: 0; z-index: 3; background: var(--bg); }
+header { height: 48px; display: flex; align-items: center; gap: 14px; padding: 0 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+h1 { font-size: 15px; margin: 0; }
+nav { display: flex; gap: 4px; }
+nav button[aria-selected="true"]:not(:disabled) { background: var(--text); color: var(--bg); border-color: var(--text); font-weight: 600; }
+#conn { color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+body.offline #conn { color: #1b1d21; background: var(--amber); font-weight: 700; padding: 3px 9px; border-radius: 5px; }
+#counts { margin-left: auto; display: flex; gap: 14px; }
+.count { display: flex; align-items: center; gap: 5px; }
+.count.zero { opacity: .45; }
+
+#banner { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 7px 12px; background: var(--amber); color: #1b1d21; max-height: 30vh; overflow: auto; }
+#banner button { background: #fff6e0; border-color: #8a5f0a; color: #1b1d21; text-align: left; overflow-wrap: anywhere; }
+#banner button:hover { background: #fff; }
+/* the Show tab's short form of the banner, in the header */
+#waitBadge { display: flex; align-items: center; gap: 7px; padding: 2px 3px 2px 9px; background: var(--amber); color: #1b1d21; border-radius: 6px; font-weight: 600; }
+#waitBadge button { background: #fff6e0; border-color: #8a5f0a; color: #1b1d21; padding: 1px 8px; }
+#waitBadge button:hover { background: #fff; }
+#strip { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; justify-content: space-between; padding: 6px 12px; background: var(--slate); font-weight: 600; letter-spacing: .03em; }
+
+body.open main { margin-right: 380px; }
+#toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px; }
+#toolbar label { display: flex; align-items: center; gap: 5px; margin-right: 6px; cursor: pointer; }
+#notify { margin-left: auto; }
+.empty { padding: 24px 12px; color: var(--muted); }
+
+/* One grid template for the column headings and every row, so they line up. */
+.treebox { container-type: inline-size; }
+.cols, .row { display: grid; grid-template-columns: minmax(0, 1.5fr) 160px minmax(0, 1fr) 132px 62px 54px 58px; grid-template-areas: "name status tool model elapsed own total"; column-gap: 10px; align-items: center; padding: 0 12px; }
+.cols { color: var(--muted); font-size: 11px; line-height: 1.25; min-height: 34px; padding-top: 3px; padding-bottom: 3px; border-bottom: 1px solid var(--line); }
+/* the "~" legend sits under the two token headings it explains */
+.legend { grid-area: 2 / 6 / 3 / -1; justify-self: end; font-size: 10px; white-space: nowrap; }
+.cols > .stack { display: none; }
+.row { --pad: calc(var(--depth) * 24px); position: relative; height: 36px; cursor: pointer; border-bottom: 1px solid #262a30; white-space: nowrap; }
+.row::before { content: ""; position: absolute; left: 12px; top: 0; bottom: 0; width: var(--pad); background: repeating-linear-gradient(90deg, transparent 0 8px, var(--guide) 8px 9px, transparent 9px 24px); }
+.row:hover { background: var(--hover); }
+.row.sel { background: var(--sel); }
+.row.waiting { background: #3a3120; box-shadow: inset 3px 0 var(--amber); }
+.row.waiting.sel { background: #4b3e21; }
+.row.failed { background: #261e22; box-shadow: inset 3px 0 var(--red); }
+.row.failed.sel { background: #37303a; }
+.row.done > div { opacity: .73; }
+.row.done .sicon { opacity: .75; }
+.row > div, #runs td { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.c-name { grid-area: name; display: flex; align-items: center; gap: 6px; padding-left: var(--pad); }
+.c-status { grid-area: status; display: flex; align-items: center; gap: 5px; }
+.c-tool { grid-area: tool; color: var(--muted); }
+.c-tool b { color: var(--text); font-weight: 500; }
+.c-model { grid-area: model; color: var(--muted); }
+.c-elapsed { grid-area: elapsed; }
+.c-own { grid-area: own; }
+.c-total { grid-area: total; }
+.num { text-align: right; }
+.row > .num { overflow: visible; }
+.chev { width: 16px; flex: none; padding: 0; border: 0; background: none; color: var(--muted); }
+.chev:disabled { visibility: hidden; }
+.kind { display: flex; color: var(--muted); }
+.name { overflow: hidden; text-overflow: ellipsis; min-width: 40px; }
+.badge { flex: none; border: 1px solid var(--amber); color: var(--amber); border-radius: 9px; padding: 0 6px; font-size: 11px; }
+.chip { flex: none; display: flex; align-items: center; gap: 2px; font-size: 11px; }
+.chip svg { width: 11px; height: 11px; }
+.label { flex: none; }
+.extra { overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; }
+
+svg.working, .chip.working { color: var(--blue); }
+.waiting .c-status, svg.waiting, .chip.waiting { color: var(--amber); }
+.waiting .label { font-weight: 700; }
+.working .c-status { color: var(--blue); }
+.working .label { font-weight: 600; }
+.failed .c-status, svg.failed, .chip.failed { color: var(--red); }
+.idle .c-status, .done .c-status { color: var(--muted); }
+.failed .extra { color: var(--red); }
+.sicon.working, .count:not(.zero) svg.working { animation: spin 1.2s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+body.offline * { animation-play-state: paused !important; }
+#snapTree .sicon { animation: none !important; }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+
+/* with the drawer open: give the name the room */
+@container (max-width: 1000px) {
+  .cols, .row { grid-template-columns: minmax(0, 2fr) 138px minmax(0, 1fr) 104px 58px 52px 56px; column-gap: 8px; }
+}
+@container (max-width: 760px) {
+  .row { grid-template-columns: minmax(0, 1fr) 126px 54px 58px; grid-template-areas: "name status status total" "tool model elapsed own"; height: 50px; row-gap: 2px; align-content: center; }
+  .c-tool { padding-left: calc(var(--pad) + 22px); }
+  .cols { display: flex; justify-content: space-between; align-items: center; }
+  .cols > span:not(.legend, .stack) { display: none; }
+  .cols > .stack { display: block; text-align: right; }
+  .c-total { font-weight: 650; }
+}
+@container (max-width: 480px) {
+  .row { grid-template-columns: minmax(0, 1fr) 92px 48px 52px; column-gap: 6px; }
+  .badge .word { display: none; }
+}
+
+#runs { width: 100%; border-collapse: collapse; table-layout: fixed; }
+#runs th, #runs td { padding: 7px 6px; text-align: left; border-bottom: 1px solid var(--line); }
+#runs th { color: var(--muted); font-size: 11px; font-weight: 400; }
+#runs tr > :first-child { padding-left: 12px; width: 24%; }
+#runs tr > :nth-child(n+3) { text-align: right; width: 13%; }
+#runs tr > :last-child { padding-right: 12px; }
+#runs tbody tr { cursor: pointer; }
+#runs tbody tr:hover { background: var(--hover); }
+.live { border: 1px solid var(--blue); color: var(--blue); border-radius: 9px; padding: 0 6px; font-size: 11px; margin-left: 2px; }
+#drawer { position: fixed; z-index: 2; top: var(--top); right: 0; bottom: 0; width: 380px; overflow-y: auto; overscroll-behavior: contain; background: var(--panel); border-left: 1px solid var(--line); padding: 12px 14px; overflow-wrap: anywhere; }
+.dhead { display: flex; gap: 10px; align-items: flex-start; }
+.dhead h2 { flex: 1; margin: 0; font-size: 15px; }
+.dhead button { flex: none; }
+#drawer h3 { margin: 16px 0 6px; font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+dl { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 3px 10px; margin: 10px 0 0; }
+dt { color: var(--muted); }
+dd { margin: 0; }
+dd.alert { white-space: pre-line; }
+dd.alert::first-line { font-weight: 700; }
+dd.alert.waiting { color: var(--amber); }
+dd.alert.failed { color: var(--red); }
+#dPath { font: 12px/1.5 Consolas, monospace; margin-bottom: 6px; }
+#dEvents { list-style: none; margin: 0; padding: 0; }
+#dEvents li { padding: 4px 0; border-bottom: 1px solid var(--line); }
+#dEvents time { color: var(--muted); margin-right: 8px; }
+#dEvents div { color: var(--muted); }
+.narrow { display: none; }
+
+@media (max-width: 760px) {
+  header { gap: 8px; }
+  .count .word, #waitBadge .word { display: none; }
+  #counts { gap: 8px; }
+  body.open main { margin-right: 0; }
+  #drawer { width: 100%; border-left: 0; }
+  .wide { display: none; }
+  .narrow { display: inline; }
+}
+@media (max-width: 560px) {
+  h1 { display: none; }
+  header { padding: 0 8px; gap: 6px; }
+  nav button { padding: 3px 6px; }
+  #runs th, #runs td { padding-left: 3px; padding-right: 3px; font-size: 11px; white-space: normal; }}
+</style>
+</head>
+<body>
+<svg hidden xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-working" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-dasharray="25 13"/></symbol>
+  <symbol id="i-waiting" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7.5" fill="currentColor"/><path d="M5 4.5h2.2v7H5zM8.8 4.5H11v7H8.8z" fill="#1b1d21"/></symbol>
+  <symbol id="i-failed" viewBox="0 0 16 16"><path d="M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM5.5 5.5l5 5m0-5-5 5" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
+  <symbol id="i-idle" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+  <symbol id="i-done" viewBox="0 0 16 16"><path d="m3 8.5 3.5 3.5L13 4.5" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+  <symbol id="i-session" viewBox="0 0 16 16"><path d="M1.5 2.5h13v11h-13zM4 6l2.5 2L4 10m4.5 0H12" fill="none" stroke="currentColor" stroke-width="1.4"/></symbol>
+  <symbol id="i-subagent" viewBox="0 0 16 16"><path d="M3.5 2v7.5H13M10 6l3.5 3.5L10 13" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+  <symbol id="i-teammate" viewBox="0 0 16 16"><path d="M5.5 3a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4zM1.5 13.5c0-6 8-6 8 0M10.5 3.3a2 2 0 0 1 0 3.9M12 9.5c1.700.5 2.5 2 2.5 4" fill="none" stroke="currentColor" stroke-width="1.4"/></symbol>
+  <symbol id="i-workflow" viewBox="0 0 16 16"><path d="M1.5 1.500h5v4h-5zM9.5 10.5h5v4h-5zM9.500 1.500h5v4h-5zM6.500 3.500h3M4 5.500v7h5.500" fill="none" stroke="currentColor" stroke-width="1.4"/></symbol>
+</svg>
+
+<div id="top">
+  <header>
+    <h1>Sessions</h1>
+    <nav role="tablist">
+      <button id="tabLive" role="tab" type="button">Live</button>
+      <button id="tabHistory" role="tab" type="button">History</button>
+      <button id="tabShow" role="tab" type="button">Show</button>
+    </nav>
+    <span id="conn" role="status">Connecting…</span>
+    <span id="waitBadge" role="alert" hidden><span>⚠ <b></b><span class="word"></span></span><button type="button">Show</button></span>
+    <div id="counts">
+      <span class="count" data-status="working" title="Working"><svg class="working" aria-hidden="true"><use href="#i-working"/></svg><b>0</b><span class="word">working</span></span>
+      <span class="count" data-status="waiting" title="Waiting on you"><svg class="waiting" aria-hidden="true"><use href="#i-waiting"/></svg><b>0</b><span class="word">waiting</span></span>
+      <span class="count" data-status="failed" title="Failed"><svg class="failed" aria-hidden="true"><use href="#i-failed"/></svg><b>0</b><span class="word">failed</span></span>
+    </div>
+  </header>
+  <div id="banner" role="alert" hidden></div>
+  <div id="strip" hidden><span id="stripText"></span><button id="back" type="button">Return to live</button></div>
+</div>
+
+<main>
+  <div id="toolbar">
+    <label id="finishedBox"><input type="checkbox" id="finished"> Show finished</label>
+    <button id="expand" type="button">Expand all</button>
+    <button id="collapse" type="button">Collapse all</button>
+    <button id="notify" type="button" hidden></button>
+  </div>
+  <div class="treebox" id="treeBox">
+    <div class="cols" aria-hidden="true">
+      <span><b>Name</b></span><span>Status</span><span>Current tool</span><span>Model / effort</span><span class="num">Elapsed</span><span class="num">Own</span><span class="num">Tree total</span><span class="legend">~ estimated</span><span class="stack">Tree total<br>Own</span>
+    </div>
+    <div id="liveTree" role="tree" aria-label="Live sessions"></div>
+    <div id="snapTree" role="tree" aria-label="Run snapshot"></div>
+  </div>
+  <div id="history">
+    <table id="runs">
+      <thead><tr><th>Started</th><th>Run</th><th>Duration</th><th>Nodes</th><th>Tokens</th><th>Failed</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+  <div class="empty" id="empty"></div>
+  <section id="show" aria-label="Show" hidden></section>
+</main>
+
+<aside id="drawer" aria-label="Node details" hidden>
+  <div class="dhead">
+    <h2 id="dName"></h2>
+    <button id="close" type="button"><span class="wide">✕ Close</span><span class="narrow">‹ Back</span></button>
+  </div>
+  <dl id="dFields"></dl>
+  <h3>Tokens</h3>
+  <dl id="dTokens"></dl>
+  <h3>Session</h3>
+  <dl id="dSession"></dl>
+  <h3>Transcript</h3>
+  <div id="dPath"></div>
+  <button id="copy" type="button">Copy path</button>
+  <h3 id="dEventsHead">Recent events</h3>
+  <ol id="dEvents"></ol>
+</aside>
+
+<template id="rowTemplate">
+  <div class="row" role="treeitem" tabindex="0">
+    <div class="c-name">
+      <button class="chev" type="button"></button>
+      <span class="kind" role="img"><svg aria-hidden="true"><use/></svg></span>
+      <span class="name"></span>
+      <span class="badge">↓ <b></b><span class="word"> waiting below</span></span>
+      <span class="chip working"><svg class="working" aria-hidden="true"><use href="#i-working"/></svg><b></b></span>
+      <span class="chip failed"><svg aria-hidden="true"><use href="#i-failed"/></svg><b></b></span>
+    </div>
+    <div class="c-status"><svg class="sicon" aria-hidden="true"><use/></svg><span class="label"></span><span class="extra"></span></div>
+    <div class="c-tool"><b></b> <span></span></div>
+    <div class="c-model"></div>
+    <div class="c-elapsed num"></div>
+    <div class="c-own num"></div>
+    <div class="c-total num"></div>
+  </div>
+</template>
+
+<!-- the Show tab: its host, then one file per style; a missing one just does not register -->
+<script src="/show-theme.js"></script>
+<script src="/show.js"></script>
+<script src="/show-reactor.js"></script>
+<script src="/show-brain.js"></script>
+<script src="/show-globe.js"></script>
+<!-- Jarvis mode's panels; a missing one leaves its rectangles empty -->
+<script src="/show-hud-frame.js"></script>
+<script src="/show-hud-logs.js"></script>
+<script src="/show-hud-charts.js"></script>
+<script src="/show-hud-solid.js"></script>
+
+<script>
+'use strict';
+const $ = (sel, root = document) => root.querySelector(sel);
+const LABEL = { working: 'Working', waiting: 'Needs input', failed: 'Failed', idle: 'Idle', done: 'Done' };
+const QUIET_MS = 10 * 60 * 1000;
+
+function store(key, value) {
+  try {
+    if (value === undefined) return JSON.parse(localStorage.getItem(key));
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch { return null; }
+}
+
+const newTree = (el, collapsed) => ({ el, collapsed, rows: new Map(), nodes: [], byId: new Map(), kids: new Map() });
+const live = newTree($('#liveTree'), new Set(store('collapsed') || []));
+const snap = newTree($('#snapTree'), new Set());
+let view = 'live';               // live | history | snapshot | show
+let showFinished = store('showFinished') !== false;
+let selected = null;             // node id shown in the drawer
+let lastNode = null, detail = null, detailError = '';
+let online = false, lastMessage = 0, lastAttempt = 0, stateNow = 0;
+let snapRun = null, snapAt = 0, runs = [], historyError = '';
+
+/* ---------- formatting ---------- */
+
+function setText(el, text, title) {
+  if (el.textContent !== text) el.textContent = text;
+  if (title !== undefined && el.title !== title) el.title = title;
+}
+function compact(n) {
+  if (n < 1000) return String(n);
+  return n < 999950 ? (n / 1e3).toFixed(1) + 'k' : (n / 1e6).toFixed(1) + 'M';
+}
+const tokenText = (total, estimated) => (estimated ? '~' : '') + compact(total);
+const exact = (n, estimated) => (estimated ? '~' : '') + n.toLocaleString('en-US');
+const pad = n => String(n).padStart(2, '0');
+function duration(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return s + 's';
+  if (s < 3600) return `${Math.floor(s / 60)}m ${pad(s % 60)}s`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ${pad(Math.floor(s / 60) % 60)}m`;
+  return `${Math.floor(s / 86400)}d ${Math.floor(s / 3600) % 24}h`;
+}
+const timeOfDay = ts => new Date(ts).toLocaleTimeString('en-GB');
+const dateTime = ts => new Date(ts).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+/* Snapshots are frozen; a disconnected page freezes at the last thing it heard. */
+const clock = tree => tree === snap ? snapAt : online ? Date.now() : lastMessage;
+
+/* ---------- tree ---------- */
+
+function setNodes(tree, nodes) {
+  tree.nodes = nodes;
+  tree.byId = new Map(nodes.map(n => [n.id, n]));
+  tree.kids = new Map();
+  for (const n of nodes) {
+    const parent = tree.byId.has(n.parent) ? n.parent : '';
+    if (!tree.kids.has(parent)) tree.kids.set(parent, []);
+    tree.kids.get(parent).push(n);
+  }
+}
+
+function ancestors(tree, id) {
+  const list = [];
+  for (let n = tree.byId.get(id); n && !list.includes(n); n = tree.byId.get(n.parent)) list.unshift(n);
+  return list;   // root first, the node itself last
+}
+const pathOf = id => ancestors(live, id).map(n => n.name).join(' › ');
+
+function renderTree(tree) {
+  const shown = new Set(), order = [];
+  const childrenOf = id => tree.kids.get(id) || [];
+  // a finished node stays if anything beneath it is unfinished, so ancestor paths survive
+  const mark = n => {
+    let below = false;
+    for (const child of childrenOf(n.id)) below = mark(child) || below;
+    const keep = below || tree === snap || showFinished || n.status !== 'done';
+    if (keep) shown.add(n.id);
+    return keep;
+  };
+  const shownChildren = id => childrenOf(id).filter(n => shown.has(n.id));
+  const walk = (n, depth) => {
+    const children = shownChildren(n.id);
+    order.push([n, depth, children.length > 0]);
+    if (!tree.collapsed.has(n.id)) for (const child of children) walk(child, depth + 1);
+  };
+  childrenOf('').forEach(mark);
+  for (const root of shownChildren('')) walk(root, 0);
+
+  const wanted = new Set(order.map(([n]) => n.id));
+  for (const [id, row] of tree.rows) {
+    if (!wanted.has(id)) { row.el.remove(); tree.rows.delete(id); }
+  }
+  let previous = null;
+  for (const [n, depth, hasKids] of order) {
+    let row = tree.rows.get(n.id);
+    if (!row) tree.rows.set(n.id, row = makeRow(n.id));
+    updateRow(tree, row, n, depth, hasKids);
+    const at = previous ? previous.nextSibling : tree.el.firstChild;
+    if (row.el !== at) tree.el.insertBefore(row.el, at);   // rows already in place are never touched
+    previous = row.el;
+  }
+}
+
+function makeRow(id) {
+  const el = $('#rowTemplate').content.firstElementChild.cloneNode(true);
+  el.dataset.id = id;
+  const q = sel => $(sel, el);
+  return {
+    el, chev: q('.chev'), kind: q('.kind'), kindUse: q('.kind use'), name: q('.name'), badge: q('.badge'),
+    working: q('.chip.working'), failed: q('.chip.failed'),
+    statusCell: q('.c-status'), icon: q('.sicon'), iconUse: q('.sicon use'), label: q('.label'), extra: q('.extra'),
+    tool: q('.c-tool'), toolName: q('.c-tool b'), toolSummary: q('.c-tool span'),
+    model: q('.c-model'), elapsed: q('.c-elapsed'), own: q('.c-own'), total: q('.c-total'),
+  };
+}
+
+function updateRow(tree, row, n, depth, hasKids) {
+  const collapsed = hasKids && tree.collapsed.has(n.id);
+  row.node = n;
+  row.el.className = `row ${n.status}${n.id === selected ? ' sel' : ''}`;
+  row.el.style.setProperty('--depth', depth);
+  row.el.setAttribute('aria-level', depth + 1);
+  row.el.setAttribute('aria-selected', n.id === selected);
+  if (hasKids) row.el.setAttribute('aria-expanded', !collapsed); else row.el.removeAttribute('aria-expanded');
+
+  row.chev.disabled = !hasKids;
+  setText(row.chev, collapsed ? '▸' : '▾', collapsed ? 'Expand' : 'Collapse');
+  row.chev.setAttribute('aria-label', `${row.chev.title} ${n.name}`);
+  row.kindUse.setAttribute('href', '#i-' + n.kind);
+  row.kind.title = n.kind;
+  row.kind.setAttribute('aria-label', n.kind);
+  setText(row.name, n.name, n.name);
+
+  // rollup includes the node itself; badge and chips count descendants only
+  const below = status => n.rollup[status] - (n.status === status ? 1 : 0);
+  row.badge.hidden = below('waiting') < 1;
+  setText($('b', row.badge), String(below('waiting')));
+  row.badge.title = `${below('waiting')} waiting below`;
+  for (const status of ['working', 'failed']) {
+    const chip = row[status], count = below(status);
+    chip.hidden = !collapsed || count < 1;
+    setText($('b', chip), String(count));
+    chip.title = `${count} ${status} below`;
+    chip.setAttribute('aria-label', chip.title);
+  }
+
+  row.iconUse.setAttribute('href', '#i-' + n.status);
+  row.icon.classList.toggle('working', n.status === 'working');
+  setText(row.label, LABEL[n.status] || n.status);
+
+  setText(row.toolName, n.tool ? n.tool.name : '');
+  setText(row.toolSummary, n.tool ? n.tool.summary : '');
+  row.tool.title = n.tool ? `${n.tool.name} ${n.tool.summary}` : '';
+  const model = n.model.replace(/^claude-/, '');
+  const modelText = model || n.effort ? [model || '—', n.effort].filter(Boolean).join(' / ') : '—';
+  setText(row.model, modelText, modelText);
+
+  const t = n.tokens;
+  setText(row.own, t ? tokenText(t.total, t.estimated) : '—', t ? exact(t.total, t.estimated) : 'No figure yet');
+  const parent = n.rollup.nodes > 1;
+  setText(row.total, parent ? tokenText(n.rollup.total, n.rollup.estimated) : '—', parent ? exact(n.rollup.total, n.rollup.estimated) : '');
+  updateTime(tree, row);
+}
+
+/* The only part of a row that changes with time alone. */
+function updateTime(tree, row) {
+  const n = row.node, now = clock(tree);
+  setText(row.elapsed, duration((n.endedAt || now) - n.startedAt));
+  const quiet = n.status === 'working' && now - n.lastEventAt > QUIET_MS;
+  const extra = n.status === 'failed' ? n.detail : quiet ? 'quiet ' + duration(now - n.lastEventAt).split(' ')[0] : '';
+  setText(row.extra, extra);
+  row.statusCell.title = [LABEL[n.status], n.detail, quiet ? extra : ''].filter(Boolean).join(' · ');
+}
+
+function saveCollapsed() { store('collapsed', [...live.collapsed].slice(-500)); }
+
+for (const tree of [live, snap]) {
+  tree.el.addEventListener('click', e => {
+    const row = e.target.closest('.row');
+    if (!row) return;
+    const id = row.dataset.id;
+    if (e.target.closest('.chev')) {
+      if (!tree.collapsed.delete(id)) tree.collapsed.add(id);
+      if (tree === live) saveCollapsed();
+      renderTree(tree);
+    } else select(id);
+  });
+  tree.el.addEventListener('keydown', e => {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.classList.contains('row')) {
+      e.preventDefault();
+      select(e.target.dataset.id);
+    }
+  });
+}
+
+/* ---------- header, banner, views ---------- */
+
+function renderHeader() {
+  let waiting = 0;
+  for (const el of document.querySelectorAll('.count')) {
+    const count = live.nodes.filter(n => n.status === el.dataset.status).length;
+    setText($('b', el), String(count));
+    el.classList.toggle('zero', !count);
+    if (el.dataset.status === 'waiting') waiting = count;
+  }
+  document.title = waiting ? `(${waiting}) Sessions` : 'Sessions';
+}
+
+let bannerSignature = '', waitingIds = [];   // longest waiting first
+function renderBanner() {
+  const waiting = live.nodes.filter(n => n.status === 'waiting').sort((a, b) => a.waitingSince - b.waitingSince);
+  const items = waiting.map(n => [n.id, pathOf(n.id)]);
+  waitingIds = items.map(([id]) => id);
+  const signature = JSON.stringify(items);
+  if (signature === bannerSignature) return;   // keeps focus on the buttons between updates
+  bannerSignature = signature;
+
+  const make = (tag, text, id) => {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    if (id) { el.type = 'button'; el.onclick = () => goTo(id); }
+    return el;
+  };
+  const lead = make('strong', '');   // renderChrome writes it, as it depends on the view
+  lead.dataset.text = items.length === 1 ? '1 session needs input —' : `${items.length} sessions need input`;
+  const rest = items.length === 1
+    ? [make('span', items[0][1]), make('button', 'Show', items[0][0])]
+    : items.map(([id, path]) => make('button', path, id));
+  $('#banner').replaceChildren(lead, ...rest);
+}
+
+/* The full banner on Live and History; on the Show tab only a badge, with no names, in the header. */
+function renderWaiting() {
+  const count = waitingIds.length, compactForm = view === 'show';
+  $('#banner').hidden = compactForm || !count;
+  $('#waitBadge').hidden = !compactForm || !count;
+  setText($('#waitBadge b'), String(count));
+  setText($('#waitBadge .word'), count === 1 ? ' needs input' : ' need input');
+}
+$('#waitBadge button').onclick = () => { if (waitingIds.length) goTo(waitingIds[0]); };
+
+function renderChrome() {
+  const tree = view === 'live' || view === 'snapshot';
+  $('#tabLive').setAttribute('aria-selected', view === 'live');
+  $('#tabHistory').setAttribute('aria-selected', view === 'history' || view === 'snapshot');
+  $('#tabShow').setAttribute('aria-selected', view === 'show');
+  $('#show').hidden = view !== 'show';
+  $('#toolbar').hidden = view === 'show';
+  window.Show?.setActive(view === 'show');
+  $('#strip').hidden = view !== 'snapshot';
+  if (snapRun) setText($('#stripText'), `HISTORICAL SNAPSHOT · read only · ${dateTime(snapRun.startedAt)}`);
+  $('#finishedBox').hidden = view !== 'live';
+  $('#expand').hidden = $('#collapse').hidden = !tree;
+  $('#treeBox').hidden = !tree;
+  live.el.hidden = view !== 'live';
+  snap.el.hidden = view !== 'snapshot';
+  $('#history').hidden = view !== 'history';
+  const lead = $('#banner strong');
+  if (lead) setText(lead, `⚠ ${view === 'live' ? '' : 'Live: '}${lead.dataset.text}`);
+  renderWaiting();
+
+  let empty = '';
+  if (view === 'live' && !live.rows.size) empty = !stateNow ? 'Waiting for the server…' : live.nodes.length ? 'Everything is finished. Turn on “Show finished” to see it.' : 'No sessions yet.';
+  if (view === 'history') empty = historyError || (runs.length ? '' : 'No runs yet.');
+  setText($('#empty'), empty);
+  $('#empty').hidden = !empty;
+}
+
+let liveStale = false;   // the state moved on while the Show tab was open
+
+function setView(next) {
+  if (next !== view) closeDrawer();
+  view = next;
+  if (liveStale && view !== 'show') {
+    liveStale = false;
+    renderTree(live);
+    for (const row of live.rows.values()) updateTime(live, row);
+  }
+  renderChrome();
+}
+
+/* Banner and notification clicks: open every ancestor, scroll there, select. */
+function goTo(id) {
+  if (!live.byId.has(id)) return;
+  setView('live');
+  for (const n of ancestors(live, id).slice(0, -1)) live.collapsed.delete(n.id);
+  saveCollapsed();
+  renderTree(live);
+  renderChrome();
+  select(id);
+  live.rows.get(id)?.el.scrollIntoView({ block: 'center' });
+}
+
+/* ---------- drawer ---------- */
+
+const currentTree = () => view === 'snapshot' ? snap : live;
+
+function select(id) {
+  if (selected !== id) { detail = null; detailError = ''; lastNode = null; $('#drawer').scrollTop = 0; setText($('#copy'), 'Copy path'); }
+  selected = id;
+  $('#drawer').hidden = false;
+  document.body.classList.add('open');
+  renderTree(currentTree());
+  renderDrawer();
+  loadDetail();
+}
+
+function closeDrawer() {
+  if (!selected) return;
+  const row = currentTree().rows.get(selected);
+  const hadFocus = $('#drawer').contains(document.activeElement);
+  selected = null;
+  $('#drawer').hidden = true;
+  document.body.classList.remove('open');
+  renderTree(currentTree());
+  if (hadFocus) row?.el.focus({ preventScroll: true });
+}
+
+async function loadDetail() {
+  const id = selected;
+  if (!id) return;
+  try {
+    const reply = await getJSON('/api/node?id=' + encodeURIComponent(id));
+    if (id !== selected) return;
+    detail = reply;
+    detailError = '';
+  } catch {
+    if (id !== selected) return;
+    detailError = 'Events could not be loaded.';
+  }
+  renderDrawer();
+}
+
+function fill(dl, pairs) {
+  if (dl.children.length !== pairs.length * 2) {
+    dl.replaceChildren(...pairs.flatMap(() => [document.createElement('dt'), document.createElement('dd')]));
+  }
+  pairs.forEach(([term, value], i) => {
+    setText(dl.children[2 * i], term);
+    setText(dl.children[2 * i + 1], String(value));
+  });
+}
+
+function renderDrawer() {
+  if (!selected) return;
+  // a node can drop out of the live state while open; keep showing what we last had
+  const n = currentTree().byId.get(selected) || lastNode || detail?.node;
+  if (!n) return;
+  lastNode = n;
+  const t = n.tokens;
+  const count = key => t ? exact(t[key], t.estimated) : '—';
+  setText($('#dName'), n.name);
+  const alert = n.status === 'waiting' || n.status === 'failed';
+  fill($('#dFields'), [
+    ['Kind', [n.kind, n.agentType].filter(Boolean).join(' · ')],
+    ['Status', [LABEL[n.status], n.detail].filter(Boolean).join(alert ? '\n' : ' · ')],
+    ['Model', n.model || '—'],
+    ['Effort', n.effort || '—'],
+    ['Link source', n.link],
+  ]);
+  $('#dFields').children[3].className = alert ? `alert ${n.status}` : '';
+  fill($('#dTokens'), [
+    ['In', count('in')],
+    ['Out', count('out')],
+    ['Cache write', count('cw')],
+    ['Cache read', count('cr')],
+    ['Helpers', n.kind === 'session' ? count('helpers') : '—'],
+    ['Own total', count('total')],
+    ['Rolled-up total', exact(n.rollup.total, n.rollup.estimated)],
+  ]);
+  fill($('#dSession'), [['Session id', n.sid || '—']]);
+
+  const path = detail?.transcript || '';
+  setText($('#dPath'), path || '—');
+  $('#copy').disabled = !path;
+
+  setText($('#dEventsHead'), view === 'snapshot' ? 'Latest events (not limited to this run)' : 'Recent events');
+  const events = detail?.events || [];
+  const signature = JSON.stringify([selected, detailError, detail === null, events]);
+  const list = $('#dEvents');
+  if (list.dataset.signature === signature) return;
+  list.dataset.signature = signature;
+  list.replaceChildren(...events.map(event => {
+    const li = document.createElement('li');
+    const time = document.createElement('time'), name = document.createElement('b'), text = document.createElement('div');
+    time.textContent = timeOfDay(event.ts);
+    name.textContent = event.ev;
+    text.textContent = event.text;
+    li.append(time, name, text);
+    return li;
+  }));
+  if (!events.length) {
+    const li = document.createElement('li');
+    li.textContent = detailError || (detail ? 'No events.' : 'Loading…');
+    list.append(li);
+  }
+}
+
+/* ---------- history ---------- */
+
+async function loadRuns() {
+  try {
+    runs = await getJSON('/api/runs');
+    historyError = '';
+  } catch {
+    historyError = 'Runs could not be loaded.';
+  }
+  renderRuns();
+  renderChrome();
+}
+
+const runRows = new Map();
+function renderRuns() {
+  const body = $('#runs tbody');
+  const wanted = new Set(runs.map(r => r.id));
+  for (const [id, tr] of runRows) if (!wanted.has(id)) { tr.remove(); runRows.delete(id); }
+  runs.forEach((run, i) => {
+    let tr = runRows.get(run.id);
+    if (!tr) {
+      tr = document.createElement('tr');
+      tr.tabIndex = 0;
+      for (let c = 0; c < 6; c++) tr.append(document.createElement('td'));
+      tr.onclick = () => openRun(run.id);
+      tr.onkeydown = e => { if (e.key === 'Enter') openRun(run.id); };
+      runRows.set(run.id, tr);
+    }
+    const [started, name, length, nodes, tokens, failed] = tr.children;
+    setText(started, dateTime(run.startedAt));
+    if (!name.firstChild) {
+      const title = document.createElement('span'), mark = document.createElement('span');
+      mark.className = 'live';
+      mark.textContent = 'live';
+      name.append(title, ' ', mark);   // the space lets the pill wrap instead of being clipped
+    }
+    name.lastChild.hidden = !run.open;
+    setText(name.firstChild, run.name, run.name);
+    setText(length, duration((run.endedAt || clock(live)) - run.startedAt));
+    setText(nodes, String(run.nodes));
+    setText(tokens, tokenText(run.tokens.total, run.tokens.estimated));
+    setText(failed, run.failed ? `✕ ${run.failed}` : '0');
+    failed.style.color = run.failed ? 'var(--red)' : '';
+    if (body.children[i] !== tr) body.insertBefore(tr, body.children[i] || null);
+  });
+}
+
+async function openRun(id) {
+  try {
+    const reply = await getJSON('/api/run?id=' + encodeURIComponent(id));
+    if (view !== 'history') return;
+    snapRun = reply.run;
+    snapAt = snapRun.endedAt || Date.now();
+    snap.collapsed.clear();
+    snap.rows.clear();
+    snap.el.replaceChildren();
+    setNodes(snap, reply.nodes);
+    historyError = '';
+    setView('snapshot');
+    renderTree(snap);
+    scrollTo(0, 0);
+  } catch {
+    historyError = 'That run could not be loaded.';
+    renderChrome();
+  }
+}
+
+/* ---------- notifications ---------- */
+
+function renderNotifyButton() {
+  const button = $('#notify');
+  const permission = 'Notification' in window ? Notification.permission : 'granted';
+  button.hidden = permission === 'granted';
+  button.disabled = permission === 'denied';
+  button.textContent = permission === 'denied' ? 'Notifications blocked' : 'Enable notifications';
+}
+$('#notify').onclick = () => Notification.requestPermission().then(renderNotifyButton);
+navigator.permissions?.query({ name: 'notifications' }).then(p => { p.onchange = renderNotifyButton; }).catch(() => {});
+
+const alerts = new Map();   // node id -> one entry per stay in "waiting"
+function trackWaiting() {
+  const waiting = new Map(live.nodes.filter(n => n.status === 'waiting').map(n => [n.id, n.waitingSince]));
+  for (const [id, alert] of alerts) {
+    if (waiting.get(id) === alert.since) continue;
+    clearTimeout(alert.timer);
+    alert.note?.close();
+    alerts.delete(id);
+  }
+  for (const [id, since] of waiting) {
+    // 2 s grace: some prompts resolve themselves at once
+    if (!alerts.has(id)) alerts.set(id, { since, timer: setTimeout(notify, 2000, id) });
+  }
+}
+function notify(id) {
+  if (!online) return alerts.delete(id);   // unknown whether it still waits; re-arm on reconnect
+  const n = live.byId.get(id);
+  if (!n || !('Notification' in window) || Notification.permission !== 'granted') return;
+  const note = new Notification(`Needs input: ${n.name}`, { body: [pathOf(id), n.detail].filter(Boolean).join('\n'), tag: id });
+  note.onclick = () => { window.focus(); goTo(id); note.close(); };
+  alerts.get(id).note = note;
+}
+
+/* ---------- data ---------- */
+
+async function getJSON(url) {
+  const reply = await fetch(url, { cache: 'no-store' });
+  if (!reply.ok) throw new Error(reply.status);
+  return reply.json();
+}
+
+function apply(state) {
+  if (state.now < stateNow) return;   // a slow /api/state reply must not undo a newer stream event
+  stateNow = state.now;
+  setNodes(live, state.nodes);
+  if (view === 'show') liveStale = true; else renderTree(live);
+  renderHeader();
+  renderBanner();
+  renderChrome();
+  trackWaiting();
+  window.Show?.setNodes(live.nodes);
+  if (view === 'live') renderDrawer();
+}
+
+function setOnline(on) {
+  if (on) lastMessage = Date.now();
+  online = on;
+  document.body.classList.toggle('offline', !on);
+  setText($('#conn'), on ? '● Connected' : lastMessage ? `⚠ Disconnected · last update ${timeOfDay(lastMessage)}` : '⚠ Cannot reach server');
+  $('#conn').title = $('#conn').textContent;
+}
+
+let stream = null, retry = 0;
+function connect() {
+  clearTimeout(retry);
+  stream?.close();
+  lastAttempt = Date.now();
+  stream = new EventSource('/api/stream');
+  stream.onopen = () => {
+    setOnline(true);
+    stateNow = 0;   // the server may have restarted
+    getJSON('/api/state').then(apply).catch(() => {});
+  };
+  stream.onerror = () => {
+    setOnline(false);
+    // EventSource retries by itself, except after a bad reply
+    if (stream.readyState === EventSource.CLOSED) retry = setTimeout(connect, 3000);
+  };
+  stream.addEventListener('state', e => { setOnline(true); apply(JSON.parse(e.data)); });
+  stream.addEventListener('ping', () => setOnline(true));
+}
+
+/* ---------- controls ---------- */
+
+$('#finished').checked = showFinished;
+$('#finished').onchange = e => {
+  showFinished = e.target.checked;
+  store('showFinished', showFinished);
+  renderTree(live);
+  renderChrome();
+};
+$('#expand').onclick = () => {
+  const tree = currentTree();
+  tree.collapsed.clear();
+  if (tree === live) saveCollapsed();
+  renderTree(tree);
+};
+$('#collapse').onclick = () => {
+  const tree = currentTree();
+  for (const id of tree.kids.keys()) if (id) tree.collapsed.add(id);
+  if (tree === live) saveCollapsed();
+  renderTree(tree);
+};
+$('#tabLive').onclick = $('#back').onclick = () => setView('live');
+$('#tabHistory').onclick = () => { setView('history'); loadRuns(); };
+$('#tabShow').onclick = () => setView('show');
+$('#close').onclick = closeDrawer;
+addEventListener('keydown', e => { if (e.key === 'Escape') closeDrawer(); });
+$('#copy').onclick = () => navigator.clipboard.writeText(detail?.transcript || '')
+  .then(() => 'Copied', () => 'Copy failed')
+  .then(result => { setText($('#copy'), result); setTimeout(() => setText($('#copy'), 'Copy path'), 1500); });
+
+// the drawer starts below the header and banner, whose height varies
+new ResizeObserver(([entry]) => {
+  document.documentElement.style.setProperty('--top', entry.target.offsetHeight + 'px');
+}).observe($('#top'));
+
+let ticks = 0;
+setInterval(() => {
+  ticks++;
+  // pings arrive every 15 s; long silence means the stream is dead even without an error
+  if (Date.now() - Math.max(lastMessage, lastAttempt) > 40000) { setOnline(false); connect(); }
+  if (!online) return;
+  if (view !== 'show') for (const row of live.rows.values()) updateTime(live, row);
+  if (view === 'history') { renderRuns(); if (ticks % 5 === 0) loadRuns(); }
+  if (selected && view === 'live' && ticks % 2 === 0) loadDetail();
+}, 1000);
+
+window.Show?.mount($('#show'));
+$('#tabShow').hidden = !window.Show;
+renderNotifyButton();
+renderChrome();
+connect();
+</script>
+</body>
+</html>

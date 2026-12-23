@@ -1,0 +1,8 @@
+# One line ending in the repository, whatever system it is edited on. A "\r" breaks a script's first line on Unix.
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.png binary
+*.jpg binary
+*.gif binary
+*.webm binary
+*.mp4 binary

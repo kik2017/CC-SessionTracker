@@ -1,0 +1,16 @@
+# the event log: holds summaries of your real sessions
+data/
+*.jsonl
+
+# built packages and downloads
+dist/
+node_modules/
+*.tgz
+
+# settings backups and local Claude Code settings
+settings.json.bak-*
+*.bak-ccdash-*
+.claude/
+
+.DS_Store
+Thumbs.db

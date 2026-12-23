@@ -1,0 +1,49 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: [20, 22, 24]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node --test
+
+  # Builds the portable package for the runner's own system, unpacks it and uses it.
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node scripts/package.mjs host
+      - name: unpack outside the project
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/unpacked"
+          for archive in dist/*.zip dist/*.tar.gz; do
+            [ -f "$archive" ] || continue
+            if [[ $archive == *.zip ]]; then 7z x "$archive" -o"$RUNNER_TEMP/unpacked" > /dev/null
+            else tar -xzf "$archive" -C "$RUNNER_TEMP/unpacked"; fi
+          done
+      - shell: bash
+        run: node scripts/smoke.mjs "$(ls -d "$RUNNER_TEMP"/unpacked/cc-dashboard-*)"
