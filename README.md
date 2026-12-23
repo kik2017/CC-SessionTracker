@@ -68,8 +68,8 @@ cd cc-dashboard-*/
 ```
 
 On a Mac, if the system refuses to run it because it was downloaded, clear the download mark with
-`xattr -dr com.apple.quarantine .` inside the folder. The macOS packages have not been tried on a Mac
-yet (see [Platforms](#platforms)).
+`xattr -dr com.apple.quarantine .` inside the folder. The macOS packages have only been run on
+GitHub's test machines, not on a Mac they were downloaded to (see [Platforms](#platforms)).
 
 The Linux packages need a glibc-based system (Debian, Ubuntu, Fedora and the like). On Alpine, use
 your own Node.js with one of the two ways below.
@@ -241,19 +241,21 @@ globe**. Every light is a real node and what it does reflects its real state.
 
 ## Platforms
 
-What was tried before the first release, on 2026-12-24:
+What has been tried, as of the first release (v0.1.0, 2026-12-24):
 
 | | Windows | Linux | macOS |
 |---|---|---|---|
-| Automated tests (`node --test`) | Windows 11, Node 22 and 24 | Debian 12 container, Node 20 and 22 | not run |
-| Portable package started, hooks installed and removed, events received | x64, on Windows 11 with no Node on the PATH | x64, and ARM64 under emulation, in Debian 12 containers with no Node | **never run** (built only) |
+| Automated tests (`node --test`) | Windows 11, Node 22 and 24; GitHub runner, Node 20, 22 and 24 | Debian 12 container, Node 20 and 22; GitHub runner, Node 20, 22 and 24 | GitHub runner only, Node 20, 22 and 24 |
+| Portable package started, hooks installed and removed, events received | x64, on Windows 11 with no Node on the PATH | x64 and ARM64, in Debian 12 containers with no Node and on GitHub runners | Apple silicon and Intel, on GitHub runners only; never on a Mac it was downloaded to |
 | `npx` from a git repository | tried with a local repository | not tried | not tried |
 | With real Claude Code sessions | yes: desktop app, Claude Code 2.1.355 | **no** | **no** |
 | Confirming child sessions from the app's files | yes | off | off |
 
 The Windows ARM64 package was built and never run. The GitHub Actions workflow
 (`.github/workflows/test.yml`) runs the tests and tries the portable package on Windows, Linux and
-macOS; it had not run yet when this was written.
+macOS on every push; all 14 of its jobs passed for v0.1.0. The Windows x64 archive was also
+downloaded from the published release, checked against `SHA256SUMS.txt` and run with no Node on the
+PATH. Nobody has yet used it on macOS or Linux with real Claude Code sessions.
 
 Checked on Windows with a real fan-out (a session, a child session, subagents two levels down, a
 workflow):
