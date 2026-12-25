@@ -269,7 +269,7 @@ test('a thread first heard of through an approval still finds its place, or its 
 
 // ---- Claude calling Codex ----
 
-function plugin(at, { cwd = 'C:\\demo', call = 'node codex-companion.mjs task x', who = {}, surface = 'plugin' } = {}) {
+function plugin(at, { cwd = 'C:\\demo', call = 'codex exec "x"', who = {}, surface = 'plugin' } = {}) {
   const w = world();
   w.claude(0, 'UserPromptSubmit', { prompt: 'work' });
   w.claude(1, 'SubagentStart', { agent_id: 'a1', agent_type: 'Explore' });
@@ -294,10 +294,154 @@ test('without such a call the thread stays a root', () => {
   for (const [why, w] of Object.entries({
     'too long ago': plugin(43),
     'before the call': plugin(9),
-    'another folder': plugin(15, { cwd: 'C:\\other' }),
     'no mention of codex': plugin(15, { call: 'npm test' }),
     'not from the plugin': plugin(15, { surface: 'cli' }),
   })) assert.deepEqual([w.node(X1).parent, w.node(X1).link], [null, 'none'], why);
+});
+
+// Sessions that mention Codex in a command, from their own folders: [second, session, folder] each.
+function callers(calls, at, cwd = 'C:\\empty') {
+  const w = world();
+  for (const [sec, sid, folder] of calls) w.claude(sec, 'PreToolUse', { session_id: sid, cwd: folder, ...bash(`t${sec}`, 'codex exec "x"') });
+  w.codex(at, X1, 'SessionStart', { cwd, surface: 'plugin' });
+  return w.node(X1);
+}
+
+test('the folder does not have to match, it only decides between several calls', () => {
+  const one = callers([[10, 'A', 'C:\\one']], 13);
+  assert.deepEqual([one.parent, one.link], ['s:A', 'inferred'], 'the command went to another folder first');
+  assert.equal(callers([[10, 'A', 'C:\\empty'], [12, 'B', 'C:\\two']], 13).parent, 's:A', 'the same folder beats a later call');
+  assert.equal(callers([[8, 'A', 'c:/empty/'], [10, 'B', 'C:\\empty'], [12, 'C', 'C:\\two']], 13).parent, 's:B', 'the later of two in the folder');
+  assert.equal(callers([[10, 'A', 'C:\\one'], [12, 'B', 'C:\\two']], 13).parent, 's:B', 'none in the folder: the latest');
+  assert.equal(callers([[10, 'A', undefined], [12, 'B', 'C:\\two']], 13).parent, 's:B', 'an unknown folder is not the same folder');
+  assert.equal(callers([[10, 'A', 'C:\\empty'], [45, 'B', 'C:\\two']], 50).parent, 's:B', 'the same folder, but too long ago');
+  assert.equal(callers([[10, 'A', 'C:\\one']], 41).parent, null, 'too long ago');
+});
+
+test('a thread read long after its call is still linked, and a replay of the log gives the same tree', () => {
+  const w = world();
+  w.claude(0, 'UserPromptSubmit', { prompt: 'work' });
+  w.claude(10, 'PreToolUse', bash('t', 'cd /tmp/empty && node codex-companion.mjs task x'));
+  for (let i = 0; i < 1000; i++) w.claude(60 + i, 'PreToolUse', bash(`u${i}`, 'npm test'));
+  for (let i = 0; i < 1000; i++) w.claude(1100 + i, 'PreToolUse', bash(`c${i}`, 'node --test test/codex.test.mjs'));
+  w.codex(13, X1, 'SessionStart', { cwd: '/tmp/empty', surface: 'plugin' }, 3600);
+  w.codex(14, X1, 'TurnStart', {}, 3600);
+  const n = w.node(X1);
+  assert.deepEqual([n.parent, n.link, n.startedAt], [`s:${CLAUDE}`, 'inferred', T0 + 13_000]);
+  const again = createState();
+  for (const e of w.log) apply(again, JSON.parse(JSON.stringify(e)));
+  assert.deepEqual(snapshot(again, T0 + 4e6), w.snap(4000));
+  assert.deepEqual(runList(again), runList(w.state));
+  // a restart between the call and the reading of the thread
+  const half = createState();
+  for (const e of w.log.slice(0, -2)) apply(half, e);
+  assert.deepEqual(half.codexCalls.length, 1001);
+  for (const e of w.log.slice(-2)) apply(half, e);
+  assert.deepEqual(snapshot(half, T0 + 4e6), w.snap(4000));
+});
+
+const COMPANION = 'node "C:/plugins/codex/scripts/codex-companion.mjs" task x';
+const starts = (w, at, late) => w.codex(at, X1, 'SessionStart', { cwd: 'C:\\empty', surface: 'plugin' }, late) && w.node(X1).parent;
+
+test('the log says that a command runs the companion script, and nothing more about the command', () => {
+  const pre = (tool_name, tool_input, ev = 'PreToolUse') => normalize({ hook_event_name: ev, session_id: 'A', tool_name, tool_use_id: 't', tool_input }, T0);
+  const description = 'Ask for a second opinion on the layout of the settings page and on the wording of its three buttons';
+  const command = `cd "C:/private place" && ${COMPANION.replace('codex-companion', 'Codex-Companion')} --note zebra`;
+  for (const name of ['Bash', 'PowerShell']) {
+    const e = pre(name, { description, command });
+    assert.deepEqual(e, {
+      v: 1, ts: T0, src: 'hook', ev: 'PreToolUse', sid: 'A', codexCall: true,
+      tool: { name, id: 't', summary: `${description} - ${command}`.slice(0, 100) },
+    });
+    assert.doesNotMatch(JSON.stringify(e), /companion|zebra|private place/i);
+  }
+  for (const e of [
+    pre('Bash', { command: 'grep -n codex README.md' }), pre('Bash', { description: 'codex-companion', command: 'ls' }),
+    pre('Bash', { command }, 'PostToolUse'), pre('Read', { file_path: 'codex-companion.mjs', command }),
+    pre('Bash', { command: { toString: 1 } }), pre('Bash', null), pre('Bash', { command: ['codex-companion'] }),
+  ]) assert.equal('codexCall' in e, false);
+});
+
+test('a call that runs the companion script is known without its summary, and beats a mere mention', () => {
+  const long = { ...bash('t', COMPANION), tool_input: { description: 'x'.repeat(120), command: COMPANION } };
+  let w = world();
+  const call = w.claude(10, 'PreToolUse', long);
+  assert.doesNotMatch(call.tool.summary, /codex/i);
+  assert.equal(starts(w, 13), `s:${CLAUDE}`);
+  for (const cwd of ['C:\\two', 'C:\\empty']) {
+    w = world();
+    w.claude(10, 'PreToolUse', { session_id: 'A', cwd: 'C:\\one', ...long });
+    w.claude(12, 'PreToolUse', { session_id: 'B', cwd, ...bash('g', 'grep -n codex README.md') });
+    assert.equal(starts(w, 13), 's:A', `the mention in ${cwd}`);
+  }
+  const two = (...folders) => {
+    const v = world();
+    folders.forEach((cwd, i) => v.claude(10 + i, 'PreToolUse', { session_id: `S${i}`, cwd, ...bash('t', COMPANION) }));
+    return starts(v, 13);
+  };
+  assert.equal(two('C:\\empty', 'C:\\two'), 's:S0', 'the same folder first');
+  assert.equal(two('C:\\one', 'C:\\two'), 's:S1', 'then the latest');
+});
+
+test('a call that runs the companion script counts until it ends, for ten minutes at most', () => {
+  const at = (start, end, how = 'PostToolUse', late = 1) => {
+    const w = world();
+    w.claude(10, 'PreToolUse', bash('t', COMPANION));
+    if (end !== undefined && late > 1) w.claude(end, how, bash('t', COMPANION));
+    const parent = starts(w, start, late);
+    if (end !== undefined && late === 1 && end > start) w.claude(end, how, bash('t', COMPANION));
+    return parent;
+  };
+  const LINKED = `s:${CLAUDE}`;
+  assert.equal(at(50), LINKED, 'after 40 s');
+  assert.equal(at(310), LINKED, 'after 5 minutes');
+  assert.equal(at(670), null, 'after 11 minutes');
+  for (const how of ['PostToolUse', 'PostToolUseFailure', 'PermissionDenied']) {
+    assert.equal(at(51, 20, how, 60), null, `31 s after ${how}`);
+    assert.equal(at(49, 20, how, 60), LINKED, `29 s after ${how}`);
+  }
+  assert.equal(at(310, 320, 'PostToolUse', 900), LINKED, 'read long after the call ended, begun while it ran');
+  assert.equal(at(670, 680, 'PostToolUse', 900), null);
+  // a mention has no such time, whether it ends or not
+  const w = world();
+  w.claude(10, 'PreToolUse', bash('t', 'codex exec "x"'));
+  assert.equal(starts(w, 41), null);
+});
+
+test('calls that ended, or never said so, do not pile up', () => {
+  const w = world();
+  for (let i = 0; i < 50; i++) {
+    w.claude(i, 'PreToolUse', bash(`a${i}`, COMPANION));
+    w.claude(i, i % 2 ? 'PostToolUse' : 'PostToolUseFailure', bash(`a${i}`, COMPANION));
+  }
+  assert.equal(w.state.codexRunning.size, 0);
+  for (let i = 0; i < 50; i++) w.claude(100 + i, 'PreToolUse', bash(`b${i}`, COMPANION)); // interrupted
+  w.claude(900, 'PreToolUse', bash('c', COMPANION));
+  assert.equal(w.state.codexRunning.size, 1);
+  w.claude(901, 'PreToolUse', { ...bash('', COMPANION), tool_use_id: undefined });
+  assert.equal(w.state.codexRunning.size, 1, 'one without an id could never be ended');
+  assert.equal(w.state.codexCalls.length, 102);
+});
+
+test('a replay links the same threads, and a log from before the flag links by mention as it did', () => {
+  const w = world();
+  w.claude(0, 'UserPromptSubmit', { prompt: 'work' });
+  w.claude(10, 'PreToolUse', bash('t', COMPANION));
+  w.claude(12, 'PreToolUse', { session_id: 'B', cwd: 'C:\\two', ...bash('g', 'grep -n codex README.md') });
+  w.codex(13, X1, 'SessionStart', { cwd: 'C:\\empty', surface: 'plugin' });
+  w.codex(200, X2, 'SessionStart', { cwd: 'C:\\empty', surface: 'plugin' });
+  w.claude(210, 'PostToolUse', bash('t', COMPANION));
+  w.codex(260, X3, 'SessionStart', { cwd: 'C:\\empty', surface: 'plugin' });
+  const parents = log => {
+    const state = createState();
+    for (const e of log) apply(state, JSON.parse(JSON.stringify(e)));
+    return { snap: snapshot(state, T0 + 3e5), runs: runList(state), of: [X1, X2, X3].map(x => state.nodes.get(`s:${x}`).parent) };
+  };
+  const now = parents(w.log);
+  assert.deepEqual(now.of, [`s:${CLAUDE}`, `s:${CLAUDE}`, null]);
+  assert.deepEqual(now.snap, w.snap(300));
+  assert.deepEqual(now.runs, runList(w.state));
+  assert.deepEqual(parents(w.log.map(({ codexCall, ...e }) => e)).of, ['s:B', null, null]);
 });
 
 // ---- surfaces and choices ----

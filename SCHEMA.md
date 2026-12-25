@@ -1109,9 +1109,17 @@ export function createCodexSource({ state, emit, env = process.env, now = Date.n
   `UserPromptSubmit` clear it, as for Claude.
 - Runs: a root Codex session that spawns threads opens a run under the existing rules.
 - **Claude calling Codex.** A Codex root whose surface is `plugin` is attached to the Claude node that
-  called it: the node whose `PreToolUse` of `Bash` or `PowerShell` has a summary containing `codex`
-  (any case), fired at most 30 s before the thread's `at`, in the same `cwd` when both are known;
-  the latest such call wins; `link: "inferred"`. No match: it stays a root.
+  called it, with `link: "inferred"`. A Claude `PreToolUse` of `Bash` or `PowerShell` whose whole
+  command names the plugin's script (`codex-companion`, any case) is logged with `codexCall: true`:
+  a boolean at the top level of the event, left out when false, and nothing else of the command is
+  stored beyond the usual summary. Candidates are calls whose node still exists and that began at or
+  before the thread's `at`. A flagged call counts while it is running (until its `PostToolUse`,
+  `PostToolUseFailure` or `PermissionDenied`) and for 30 s after it ended, and never more than
+  10 minutes after it began. A call without the flag whose summary mentions `codex` (logs written
+  before the flag, or another caller) counts for 30 s from its start. Order of preference: flagged in
+  the same `cwd`, flagged in any folder, a mention in the same `cwd`, a mention in any folder; the
+  latest wins within a tier. A call logged after its thread is not linked, and no match leaves the
+  thread a root. Known gap: any command that names the script is flagged, a `grep` for it included.
 - `Surface` sets `surface` on `s:<sid>`: `entrypoint` `cli` → `cli`; `claude-desktop` → `desktop`;
   `claude-vscode` → `vscode`; a value starting `sdk` → `sdk`; containing `jetbrains` → `jetbrains`;
   anything else → the value, max 24.
