@@ -5,11 +5,39 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sessions</title>
 <link rel="icon" href="data:,">
+<script>
+'use strict';
+// What every script on this page shares (SCHEMA.md section 8). Defined before anything else runs.
+window.CCDash = (() => {
+  const listeners = [];
+  let sample = false;
+  return {
+    // true while the made-up sample run is on screen instead of this computer's sessions
+    get sample() { return sample; },
+    setSample(on) {
+      if (sample === !!on) return;
+      sample = !!on;
+      for (const fn of listeners) {
+        try { fn(sample); } catch (err) { console.error('sample mode:', err); }
+      }
+    },
+    onSample(fn) { listeners.push(fn); },
+    // every request to the server goes through here. Setup is always about the real computer.
+    api(path) {
+      if (!sample || path.startsWith('/api/setup')) return path;
+      return path + (path.includes('?') ? '&' : '?') + 'sample=1';
+    },
+    focusNode(id) { return !!this.page?.goTo(id); },
+    page: null,   // what onboarding.js and tour.js may do to the page; filled in by the script below
+  };
+})();
+</script>
 <style>
 :root {
   color-scheme: dark;
   --bg: #1b1d21; --panel: #22252a; --hover: #272b31; --sel: #2e3642; --line: #353a42;
   --text: #eceef1; --muted: #9ba2ac; --blue: #63adff; --amber: #f5b031; --red: #ff7070;
+  --copper: var(--text); --ice: var(--text);   /* set from show-theme.js */
   --slate: #3b4a70; --guide: #4a505a; --top: 48px;
 }
 * { box-sizing: border-box; }
@@ -28,6 +56,9 @@ nav { display: flex; gap: 4px; }
 nav button[aria-selected="true"]:not(:disabled) { background: var(--text); color: var(--bg); border-color: var(--text); font-weight: 600; }
 #conn { color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 body.offline #conn { color: #1b1d21; background: var(--amber); font-weight: 700; padding: 3px 9px; border-radius: 5px; }
+#sampleBox { display: flex; align-items: center; gap: 8px; }
+#sampleBadge { display: flex; align-items: center; gap: 7px; padding: 2px 3px 2px 10px; border: 1px solid var(--ice); border-radius: 6px; color: var(--ice); font-weight: 600; }
+#sampleBadge button { padding: 1px 8px; border-color: transparent; color: var(--text); font-weight: 400; }
 #counts { margin-left: auto; display: flex; gap: 14px; }
 .count { display: flex; align-items: center; gap: 5px; }
 .count.zero { opacity: .45; }
@@ -144,6 +175,13 @@ dd.alert.failed { color: var(--red); }
 #dEvents div { color: var(--muted); }
 .narrow { display: none; }
 
+/* the sample badge gets a line of its own when the header is short of room */
+@media (max-width: 1100px) {
+  body.sample header { flex-wrap: wrap; height: auto; padding-bottom: 8px; row-gap: 0; }
+  body.sample header > :not(#sampleBox) { margin-top: 9px; margin-bottom: 9px; }
+  body.sample #conn { flex: 1 1 0; }
+  #sampleBox { order: 9; flex-basis: 100%; }
+}
 @media (max-width: 760px) {
   header { gap: 8px; }
   .count .word, #waitBadge .word { display: none; }
@@ -183,6 +221,10 @@ dd.alert.failed { color: var(--red); }
     </nav>
     <span id="conn" role="status">Connecting…</span>
     <span id="waitBadge" role="alert" hidden><span>⚠ <b></b><span class="word"></span></span><button type="button">Show</button></span>
+    <div id="sampleBox" hidden>
+      <span id="sampleBadge"><span>Sample data</span><span aria-hidden="true">·</span><button id="exitSample" type="button">Exit sample</button></span>
+      <button id="tourInvite" type="button" hidden>Take the tour</button>
+    </div>
     <div id="counts">
       <span class="count" data-status="working" title="Working"><svg class="working" aria-hidden="true"><use href="#i-working"/></svg><b>0</b><span class="word">working</span></span>
       <span class="count" data-status="waiting" title="Waiting on you"><svg class="waiting" aria-hidden="true"><use href="#i-waiting"/></svg><b>0</b><span class="word">waiting</span></span>
@@ -279,6 +321,12 @@ function store(key, value) {
 }
 
 const newTree = (el, collapsed) => ({ el, collapsed, rows: new Map(), nodes: [], byId: new Map(), kids: new Map() });
+// the tool colours come from the one place that defines colours
+if (window.ShowTheme) {
+  document.documentElement.style.setProperty('--copper', ShowTheme.copper);
+  document.documentElement.style.setProperty('--ice', ShowTheme.ice);
+}
+
 const live = newTree($('#liveTree'), new Set(store('collapsed') || []));
 const snap = newTree($('#snapTree'), new Set());
 let view = 'live';               // live | history | snapshot | show
@@ -439,7 +487,7 @@ function updateTime(tree, row) {
   row.statusCell.title = [LABEL[n.status], n.detail, quiet ? extra : ''].filter(Boolean).join(' · ');
 }
 
-function saveCollapsed() { store('collapsed', [...live.collapsed].slice(-500)); }
+function saveCollapsed() { if (!CCDash.sample) store('collapsed', [...live.collapsed].slice(-500)); }
 
 for (const tree of [live, snap]) {
   tree.el.addEventListener('click', e => {
@@ -470,7 +518,7 @@ function renderHeader() {
     el.classList.toggle('zero', !count);
     if (el.dataset.status === 'waiting') waiting = count;
   }
-  document.title = waiting ? `(${waiting}) Sessions` : 'Sessions';
+  document.title = waiting && !CCDash.sample ? `(${waiting}) Sessions` : 'Sessions';
 }
 
 let bannerSignature = '', waitingIds = [];   // longest waiting first
@@ -548,7 +596,7 @@ function setView(next) {
 
 /* Banner and notification clicks: open every ancestor, scroll there, select. */
 function goTo(id) {
-  if (!live.byId.has(id)) return;
+  if (!live.byId.has(id)) return false;
   setView('live');
   for (const n of ancestors(live, id).slice(0, -1)) live.collapsed.delete(n.id);
   saveCollapsed();
@@ -556,6 +604,7 @@ function goTo(id) {
   renderChrome();
   select(id);
   live.rows.get(id)?.el.scrollIntoView({ block: 'center' });
+  return true;
 }
 
 /* ---------- drawer ---------- */
@@ -744,7 +793,8 @@ navigator.permissions?.query({ name: 'notifications' }).then(p => { p.onchange =
 
 const alerts = new Map();   // node id -> one entry per stay in "waiting"
 function trackWaiting() {
-  const waiting = new Map(live.nodes.filter(n => n.status === 'waiting').map(n => [n.id, n.waitingSince]));
+  // nobody is waiting in the sample run
+  const waiting = new Map(live.nodes.filter(n => !CCDash.sample && n.status === 'waiting').map(n => [n.id, n.waitingSince]));
   for (const [id, alert] of alerts) {
     if (waiting.get(id) === alert.since) continue;
     clearTimeout(alert.timer);
@@ -768,9 +818,41 @@ function notify(id) {
 /* ---------- data ---------- */
 
 async function getJSON(url) {
-  const reply = await fetch(url, { cache: 'no-store' });
+  const sample = CCDash.sample;
+  const reply = await fetch(CCDash.api(url), { cache: 'no-store' });
   if (!reply.ok) throw new Error(reply.status);
-  return reply.json();
+  const body = await reply.json();
+  // The page changed between real and sample data meanwhile: the two must never mix, so drop the answer.
+  if (sample !== CCDash.sample) return new Promise(() => {});
+  return body;
+}
+
+/* ---------- sample mode ---------- */
+
+CCDash.onSample(on => {
+  closeDrawer();
+  document.body.classList.toggle('sample', on);
+  $('#sampleBox').hidden = !on;
+  // start from nothing, so that no real row is ever seen under the sample badge or the reverse
+  stateNow = 0;
+  live.collapsed = new Set(on ? [] : store('collapsed') || []);
+  setNodes(live, []);
+  runs = [];
+  if (view === 'snapshot') view = 'history';
+  renderTree(live);
+  renderRuns();
+  renderHeader();
+  renderBanner();
+  trackWaiting();
+  renderChrome();
+  connect();
+  if (view === 'history') loadRuns();
+});
+$('#exitSample').onclick = () => { CCDash.setSample(false); setView('live'); };
+
+function enterSample() {
+  CCDash.setSample(true);
+  setView(window.Show ? 'show' : 'live');
 }
 
 function apply(state) {
@@ -799,7 +881,7 @@ function connect() {
   clearTimeout(retry);
   stream?.close();
   lastAttempt = Date.now();
-  stream = new EventSource('/api/stream');
+  stream = new EventSource(CCDash.api('/api/stream'));
   stream.onopen = () => {
     setOnline(true);
     stateNow = 0;   // the server may have restarted
@@ -859,6 +941,13 @@ setInterval(() => {
   if (view === 'history') { renderRuns(); if (ticks % 5 === 0) loadRuns(); }
   if (selected && view === 'live' && ticks % 2 === 0) loadDetail();
 }, 1000);
+
+CCDash.page = {
+  goTo, select, closeDrawer, enterSample,
+  setView(next) { setView(next); if (next === 'history') loadRuns(); },
+  get view() { return view; },
+  get waiting() { return waitingIds; },   // ids, longest waiting first
+};
 
 window.Show?.mount($('#show'));
 $('#tabShow').hidden = !window.Show;
