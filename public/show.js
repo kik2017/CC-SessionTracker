@@ -31,6 +31,7 @@ const SETTLE = 600;       // ms a panel keeps repainting after its stamp changed
 const IDLE_DOT_BEAT = false;       // true: at idle the dot before the source label breathes slowly
 const IDLE_CALLOUT_TOUR = false;   // true: at idle the callout card goes round all the agents
 const IDLE_WAIT_RING = false;      // true: at idle a waiting node's ring still pulses (a wait the feeds do not count)
+const IDLE_RATES_RUN = false;      // true: at idle the rate charts' minute slides on; false: it holds the last minute of work
 const TOUR_SECONDS = 4;            // how long the callout card stays on one of several working agents
 // ms between looks at the waits of a live tree, and while one of them is open
 const WAITS_EVERY = 60000, WAITS_OPEN = 10000;
@@ -143,9 +144,9 @@ const videoTypes = window.MediaRecorder && HTMLCanvasElement.prototype.captureSt
   ? VIDEO_TYPES.filter(type => MediaRecorder.isTypeSupported(type)) : [];
 const fileKind = type => (type?.startsWith('video/mp4') ? 'mp4' : 'webm');
 
-// The connection, as the page tells it (9.6): until it says otherwise the server is there. `heardAt` is when
-// the server was last heard of, `snapshotAt` when its last snapshot came.
-let online = true, heardAt = 0, snapshotAt = 0;
+// The connection, as the page tells it (9.6): until it says otherwise the server is there. `heldAt` is when it
+// was last lost, the moment the picture is held at; `snapshotAt` is when the last snapshot came.
+let online = true, heldAt = 0, snapshotAt = 0;
 const offline = () => !online && mode === 'live';
 // The counted waits of the tree on screen, from /api/waits (9.3). `key` is the choice they belong to.
 const NO_WAITS = Object.freeze({ items: [], from: 0, at: 0, wait: null, truncated: false });
@@ -368,18 +369,22 @@ function addHistory(history, run, shownAt) {
   fillSeries(records, amounts, shownAt);
 }
 
-// the last minute of the series, as it would have been sampled
+const anyWorking = () => tree.list.some(sn => sn.status === 'working');
+
+// the last minute of the series, as it would have been sampled; where nothing works, the last minute of work
 function fillSeries(records, amounts, shownAt) {
   const h = tree.hud, wall = performance.now(), epoch = Date.now();
-  h.second ??= Math.floor(wall / 1000);
-  const secondOf = ts => Math.floor((wall - (epoch - ts)) / 1000);
+  const last = records.at(-1)?.clock;
+  const late = IDLE_RATES_RUN || !last || anyWorking() ? 0 : shownAt - last;   // how long the window has stood
+  h.second = late ? Math.floor(wall / 1000) : h.second ?? Math.floor(wall / 1000);
+  const secondOf = ts => Math.floor((wall - (epoch - ts - late)) / 1000);
   const perSecond = list => {
     const sums = new Map();
     for (const [ts, v] of list) sums.set(secondOf(ts), (sums.get(secondOf(ts)) ?? 0) + v);
     return sums;
   };
-  const events = perSecond(records.filter(r => r.clock > shownAt - 61000).map(r => [r.clock, 1]));
-  const tokens = perSecond(amounts.filter(e => e.ts > shownAt - 121000).map(e => [e.ts, e.amount]));
+  const events = perSecond(records.filter(r => r.clock + late > shownAt - 61000).map(r => [r.clock, 1]));
+  const tokens = perSecond(amounts.filter(e => e.ts + late > shownAt - 121000).map(e => [e.ts, e.amount]));
   const eventsPerSec = [], tokensPerMin = [], buckets = [];
   for (let i = 0; i < SERIES; i++) {
     const second = h.second - SERIES + i;
@@ -453,11 +458,11 @@ function waitAt(data, moment, start) {
   return Object.freeze({ active: covered, ms, total, count });
 }
 
-// The moment on screen: the real clock in live (held at the last word from a server that is lost), the run's
-// own clock in a replay.
+// The moment on screen: the real clock in live (held where it was when the server was lost), the run's own
+// clock in a replay.
 function momentNow() {
   if (replay) return finale() ? replay.t1 : Math.round(replay.line.toReal(replay.t));
-  return offline() ? heardAt : Date.now();
+  return offline() ? heldAt : Date.now();
 }
 
 function waitNow(moment) {
@@ -468,7 +473,7 @@ function waitNow(moment) {
 }
 
 // the first that applies (9.7)
-const stateOf = wait => (offline() ? 'offline' : wait.active ? 'waiting' : tree.list.some(sn => sn.status === 'working') ? 'working' : 'idle');
+const stateOf = wait => (offline() ? 'offline' : wait.active ? 'waiting' : anyWorking() ? 'working' : 'idle');
 
 // Where a picture comes from (9.9): no setting, mode or view takes it away.
 function sourceLabel() {
@@ -1042,11 +1047,13 @@ function addRecords(events, now) {
 }
 
 // One sample a second of real time. What happened while the loop was stopped is only noticed when it
-// starts again, so it is logged but not counted as this second's traffic.
+// starts again, so it is logged but not counted as this second's traffic. While nothing works the window
+// stands on the last minute of work, once all that was counted is in it (9.12).
 function sampleSeries(added) {
   const h = tree.hud, wall = performance.now(), second = Math.floor(wall / 1000);
   h.second ??= second;
-  const passed = Math.min(SERIES, second - h.second);
+  const holds = !IDLE_RATES_RUN && !added.length && !h.added && !h.addedTokens && !anyWorking();
+  const passed = holds ? 0 : Math.min(SERIES, second - h.second);
   for (let i = 0; i < passed; i++) {
     h.buckets = [...h.buckets.slice(1), i ? 0 : h.addedTokens];
     h.series = {
@@ -1454,10 +1461,12 @@ function headline(safe, width, totals) {
 }
 
 // The foot of the picture: in Clean the run's figures, in both modes how long a human was waited for, where
-// that is anything. Returns where the waited figure stands, for a click on it, or null.
-function footLine(safe, width, totals, wait, moment, full) {
-  const cx = safe.x + safe.w / 2, base = safe.y + safe.h * 0.952;
-  const size = Math.max(10, safe.h * 0.0203);
+// that is anything. Returns where the waited figure stands, for a click on it, or null. `dense` is Jarvis's layout
+// unit, 0 in Clean: there the figure takes the panels' type, and in Portrait stands just clear of the gauges.
+function footLine(safe, width, totals, wait, moment, dense) {
+  const full = !dense;
+  const cx = safe.x + safe.w / 2, base = safe.y + safe.h * (dense && portrait ? 0.94 : 0.952);
+  const size = Math.max(10, safe.h * 0.0203, 19 * dense);
   const part = (text, color, gap = 0, alpha = 1) => ({ text, size, family: MONO, space: .02, color, gap, alpha });
   const dot = () => part('·', PALETTE.text, 1.1, .5);
   const waited = wait.total >= 1000 && wait.count
@@ -1512,7 +1521,7 @@ function footLine(safe, width, totals, wait, moment, full) {
 // While waiting: the words and the clock, just under the core, in the middle of the safe box. The digits are
 // at least 9% of the safe box's height in Portrait and 7% in Wide, fixed in width, and never ease or blink.
 let digitTall = 0;   // a digit's height as a share of its font size
-function waitClock(safe, coreY, zoom, ms) {
+function waitClock(safe, coreY, zoom, ms, dense) {
   const cx = safe.x + safe.w / 2, text = clockText(ms);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'alphabetic';
@@ -1527,14 +1536,15 @@ function waitClock(safe, coreY, zoom, ms) {
   let digits = ctx.measureText(text).width;
   if (digits > room) { font *= room / digits; digits = room; }
   const tall = font * digitTall;
-  const words = { text: 'WAITING FOR A HUMAN', size: Math.max(10, safe.h * 0.023), weight: 700, space: .12, color: T.status.waiting };
+  const words = { text: 'WAITING FOR A HUMAN', size: Math.max(10, safe.h * 0.023, 17 * dense), weight: 700, space: .12, color: T.status.waiting };
   const pad = tall * 0.26, gap = words.size * 0.6;
   const wide = Math.min(safe.w, Math.max(digits, Math.min(room, lineWidth([words]))) + pad * 2.4);
   const high = pad * 2 + words.size * 0.75 + gap + tall;
   // under the core's own mark; higher only where the foot lines need the room, and never over the core's middle
   const top = Math.max(coreY + safe.h * 0.055 * zoom, Math.min(coreY + safe.h * 0.088 * zoom, safe.y + safe.h * 0.9 - high));
 
-  ctx.fillStyle = T.alpha(T.bg, 0.8);
+  // dark enough to read on, thin enough that a node behind it, the waiting one often, still shows
+  ctx.fillStyle = T.alpha(T.bg, 0.6);
   ctx.strokeStyle = T.alpha(T.status.waiting, 0.45);
   ctx.lineWidth = 1;
   ctx.beginPath();
@@ -1544,6 +1554,10 @@ function waitClock(safe, coreY, zoom, ms) {
   line([words], cx, top + pad + words.size * 0.75, room);
   ctx.textAlign = 'center';
   ctx.font = `700 ${font}px ${MONO}`;
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = font * 0.09;
+  ctx.strokeStyle = T.bg;
+  ctx.strokeText(text, cx, top + high - pad);
   ctx.fillStyle = T.status.waiting;
   ctx.fillText(text, cx, top + high - pad);
   return { x: cx - wide / 2, y: top, w: wide, h: high };
@@ -1602,7 +1616,7 @@ function credit({ x, y, px, rows }) {
 /* ---------- drawing ---------- */
 
 // Canvas size in CSS pixels, and how many canvas pixels each one gets.
-let placed = '';
+let placed = '', sized = { w: 1, h: 1 };
 function fit(power) {
   const stageW = ui.stage.clientWidth, stageH = ui.stage.clientHeight;
   let w = stageW, h = stageH;
@@ -1613,6 +1627,10 @@ function fit(power) {
   }
   w = Math.max(1, w);
   h = Math.max(1, h);
+  // While a clip is recorded the picture keeps its size: an MP4 encoder cannot take a change part-way, and
+  // goes on with the old frame. Full screen or a resized window only move it.
+  if (recorder) ({ w, h } = sized);
+  else sized = { w, h };
   const dpr = window.devicePixelRatio || 1;
   let scale = Math.min(dpr, power === 'lite' ? 1.25 : 2);
   // saved images and clips are at least 1080 pixels on the short side
@@ -1621,7 +1639,7 @@ function fit(power) {
   // exactly 9:16 in portrait, so a 1080 export is 1080 x 1920
   const ph = Math.round((portrait ? pw * 16 / 9 : h * scale) / 2) * 2;
   const canvas = ui.canvas;
-  if (canvas.width !== pw || canvas.height !== ph) { canvas.width = pw; canvas.height = ph; }
+  if (!recorder && (canvas.width !== pw || canvas.height !== ph)) { canvas.width = pw; canvas.height = ph; }
   const left = Math.floor((stageW - w) / 2), top = Math.floor((stageH - h) / 2);
   const place = `${w} ${h} ${left} ${top}`;
   if (place !== placed) {
@@ -1786,12 +1804,12 @@ function draw(dt, now, real) {
     scrims(w, h, box);
     if (tree.root) {
       headline(box, width, totals);
-      waited = footLine(box, width, totals, wait, moment, true);
+      waited = footLine(box, width, totals, wait, moment, 0);
     } else line([{ text: empty, size: Math.max(9, box.h * 0.0175), family: MONO, space: .3, color: PALETTE.text, alpha: .7 }], box.x + box.w / 2, box.y + box.h * 0.07, width);
   } else {
     drawPanels(hud, w, h, now, power);
     tokensAt = tree.root ? panels.get('top')?.tokensAt ?? null : null;
-    if (tree.root) waited = footLine(box, width, totals, wait, moment, false);
+    if (tree.root) waited = footLine(box, view.w * 0.9, totals, wait, moment, u);   // the stage is free beside the safe box
     else {
       ctx.save();
       message(2 * (view.x + view.w / 2), 2 * (view.y + view.h / 2), empty);
@@ -1808,7 +1826,7 @@ function draw(dt, now, real) {
   if (state === 'waiting' && wait.ms >= 1000) {
     const at = tree.root.at;
     const coreY = view.y + core.y + (Number.isFinite(at?.y) ? (at.y - core.y) * zoom : 0);
-    hits.push(waitClock(box, coreY, zoom, wait.ms));
+    hits.push(waitClock(box, coreY, zoom, wait.ms, jarvis ? u : 0));
   }
   credit(hud ? hud.credit : creditBox(view, u, false, true));
   if (state === 'offline') lostServer(box);
@@ -1983,7 +2001,7 @@ function renderAttention() {
     ui.attention.hidden = !waiting.length;
   }
   waiting.forEach((n, i) => {
-    const text = duration((online ? Date.now() : heardAt) - from(n));
+    const text = duration((online ? Date.now() : heldAt) - from(n));
     if (ui.waits[i].age.textContent !== text) ui.waits[i].age.textContent = text;
   });
 }
@@ -2007,9 +2025,7 @@ function labelFor(nodeId) {
 function openReceipt() {
   if (!window.Receipt || !choice) return;
   const which = choice.startsWith('run:') ? { run: choice.slice(4) } : { root: choice.slice(5) };
-  const open = () => window.Receipt?.open(which, { names, label: labelFor });
-  // a dialog of the page's cannot be seen over a full-screen picture
-  if (document.fullscreenElement) document.exitFullscreen().then(open, open); else open();
+  window.Receipt.open(which, { names, label: labelFor });
 }
 
 const hitAt = (x, y) => !!window.Receipt && hits.some(r => x >= r.x && y >= r.y && x <= r.x + r.w && y <= r.y + r.h);
@@ -2219,6 +2235,7 @@ function renderControls() {
   ui.again.title = mode === 'replay' ? 'Play again. Left and right arrow: to the launch, wait or failure before or after' : '';
   ui.wide.setAttribute('aria-pressed', !portrait);
   ui.tall.setAttribute('aria-pressed', portrait);
+  ui.wide.disabled = ui.tall.disabled = !!recorder;   // a recording keeps its shape
   ui.plain.setAttribute('aria-pressed', hudMode === 'clean');
   ui.dense.setAttribute('aria-pressed', hudMode === 'jarvis');
   for (const [value, el] of ui.powers) {
@@ -2289,22 +2306,23 @@ window.Show = {
     nodesAreSample = sampleOn();
     hasData = true;
     liveDirty = true;
-    heardAt = snapshotAt = Date.now();
+    snapshotAt = Date.now();
     settleChoice(false);
     // the waits are asked for again whenever which nodes are waiting changes
-    const waiting = nodes.filter(n => n.status === 'waiting').map(n => `${n.id} ${n.waitingSince}`).join();
+    const waiting = nodes.filter(n => n.status === 'waiting').map(n => `${n.id} ${n.waitingSince} ${n.lastEventAt}`).join();
     if (waiting !== waitingNodes) { waitingNodes = waiting; loadWaits(); }
     if (active) renderAttention();
   },
-  // The page says when the stream to the server is lost, and when it is heard from again (9.6).
+  // The page says when the stream to the server is lost, and when a snapshot has arrived again (9.6).
   setOnline(on) {
-    if (on) heardAt = Date.now();
-    else heardAt ||= Date.now();
     if (!!on === online) return;
     online = !!on;
-    if (online) {
+    if (!online) heldAt = Date.now();
+    else {
       waits = { ...NO_WAITS, key: '' };   // what was read before may have run on through the gap
       loadWaits();
+      // what changed while it was lost is not this second's traffic: take note of it, and read the log again
+      if (mode === 'live' && tree.root) { tree.catchUp = true; prefill(); }
     }
     renderAttention();
   },
