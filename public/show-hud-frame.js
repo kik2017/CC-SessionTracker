@@ -309,7 +309,9 @@ function words(ctx, pieces, x, y, max, align) {
     ctx.font = `${p.weight || 400} ${p.size * k}px ${p.family || MONO}`;
     ctx.letterSpacing = `${(p.space || 0) * k}px`;
   };
-  const measure = k => pieces.reduce((sum, p) => { set(p, k); return sum + ctx.measureText(p.text).width + (p.gap || 0) * k; }, 0);
+  // a piece is text, or an app's mark
+  const wide = (p, k) => (p.mark ? p.size * 0.72 * k : ctx.measureText(p.text).width);
+  const measure = k => pieces.reduce((sum, p) => { set(p, k); return sum + wide(p, k) + (p.gap || 0) * k; }, 0);
   let k = 1, width = measure(1);
   if (width > max) { k = max / width; width = measure(k); }
   let at = x - width * align;
@@ -318,11 +320,16 @@ function words(ctx, pieces, x, y, max, align) {
   for (const p of pieces) {
     set(p, k);
     at += (p.gap || 0) * k;
-    ctx.fillStyle = p.color;
-    ctx.fillText(p.text, at, y);
-    at += ctx.measureText(p.text).width;
+    p.x = at;
+    if (p.mark) T.mark(ctx, p.mark, at + p.size * 0.36 * k, y - p.size * 0.32 * k, p.size * 0.72 * k);
+    else {
+      ctx.fillStyle = p.color;
+      ctx.fillText(p.text, at, y);
+    }
+    at += wide(p, k);
   }
   ctx.letterSpacing = '0px';
+  return at;   // where the line ends; each piece's `x` says where it began
 }
 
 // LIVE / REPLAY. The portrait header is one line: mode, speed and uptime.
@@ -371,7 +378,7 @@ function modelMix(ctx, hud, x, y, width, rows, type, counts) {
     ctx.fillRect(at, top, Math.max(1, part - Math.max(1, 3 * u)), height);
     at += part;
   });
-  const font = size(u, type), swatch = font * 0.5, after = 10 * u;
+  const font = size(u, type), swatch = font * 0.24, after = 10 * u;       // a bar: a square would say Codex
   ctx.font = `400 ${font}px ${MONO}`;
   ctx.textAlign = 'left';
   const entries = models.map((m, i) => ({ text: counts ? `${m.name} ${m.count}` : m.name, color: MIX[i % MIX.length] }));
@@ -387,7 +394,7 @@ function modelMix(ctx, hud, x, y, width, rows, type, counts) {
   for (let i = 0; i < shown; i++) {
     const e = entries[i];
     ctx.fillStyle = e.color;
-    ctx.fillRect(left, y + rows[2] - swatch, swatch, swatch);
+    ctx.fillRect(left, y + rows[2] - font * 0.72, swatch, font * 0.78);
     ctx.fillStyle = T.text2;
     ctx.fillText(e.text, left + swatch + 6 * u, y + rows[2]);
     left += wide(e);
@@ -398,40 +405,55 @@ function modelMix(ctx, hud, x, y, width, rows, type, counts) {
   }
 }
 
-function headline(ctx, hud, x, y, max, big) {
+// Draws the three totals. The token counter's place goes to the host, which makes a button of it; once it is
+// pressed, `under` is the baseline of the line below: tokens by app, which add up to the counter.
+function headline(ctx, hud, x, y, max, big, under, type) {
   const { u, totals } = hud;
   const small = size(u, 22);
   const number = (text, color, gap) => ({ text, size: big, weight: 700, family: SANS, color, gap });
   const word = text => ({ text, size: small, weight: 600, space: 2 * u, gap: 10 * u, color: T.text2 });
-  words(ctx, [
+  const counter = number(totals.tokens ? compact(totals.tokens) : '—', T.copper, 34 * u);
+  const end = words(ctx, [
     number(String(totals.agents), T.text, 0), word(totals.agents === 1 ? 'AGENT' : 'AGENTS'),
     number(String(totals.working), totals.working ? T.status.working : T.text3, 34 * u), word('WORKING'),
-    number(totals.tokens ? compact(totals.tokens) : '—', T.copper, 34 * u), word('TOKENS'),
+    counter, word('TOKENS'),
   ], x, y, max, 0.5);
+  top.tokensAt = { x: counter.x, y: y - big * 0.82, w: end - counter.x, h: big };
+  if (!totals.apps) return;
+  const font = size(u, type);
+  const apps = () => totals.apps.flatMap(({ app, tokens }, i) => [
+    { mark: app, size: font, gap: i ? 22 * u : 0 },
+    { text: app.toUpperCase(), size: font, weight: 600, space: u, gap: 7 * u, color: T.text2 },
+    { text: tokens ? compact(tokens) : '—', size: font * 1.1, weight: 600, gap: 7 * u, color: T.copper },
+  ]);
+  // under the counter where there is room for it there, else under the whole line
+  const mid = (counter.x + end) / 2;
+  words(ctx, apps(), Math.min(mid, x + max / 2 - Math.min(150 * u, max / 2)), under, max, 0.5);
 }
 
 const top = {
+  tokensAt: null,   // where the token counter stands, for the host
   stamp(hud) {
     const t = hud.totals;
     return `${hud.frame} ${hud.mode} ${hud.power} ${hud.finale} ${hud.rate} ${hud.agents.length > 0} ` +
-      `${t.agents} ${t.working} ${compact(t.tokens)} ${hud.models.map(m => m.name + m.count).join()}`;
+      `${t.agents} ${t.working} ${compact(t.tokens)} ${t.apps?.map(a => a.app + compact(a.tokens)).join()} ${hud.models.map(m => m.name + m.count).join()}`;
   },
   tick: hud => duration(hud.uptime),
   draw(ctx, hud, r) {
     const { u } = hud;
-    if (!hud.agents.length) return;
-    const pad = 10 * u;
+    if (!hud.agents.length) { top.tokensAt = null; return; }
+    const pad = 10 * u, split = !!hud.totals.apps;
     if (hud.frame === 'wide' && r.w / r.h >= 11) {   // everything on one row
       const side = Math.min(460 * u, r.w * 0.26);
       mark(ctx, hud, r.x + pad, r.y + r.h * 0.4, side);
       uptime(ctx, hud, r.x + pad, r.y + r.h * 0.72, side);
       modelMix(ctx, hud, r.x + r.w - pad - side, r.y, side, [r.h * 0.26, r.h * 0.37, r.h * 0.72], 16, true);
-      headline(ctx, hud, r.x + r.w / 2, r.y + r.h * 0.7, r.w - 2 * side - 60 * u, Math.max(18, 68 * u));
+      headline(ctx, hud, r.x + r.w / 2, r.y + r.h * (split ? 0.63 : 0.7), r.w - 2 * side - 60 * u, Math.max(18, 68 * u), r.y + r.h * 0.92, 18);
     } else {   // narrow or portrait: the headline gets its own row
       const mix = r.w * 0.42;
       mark(ctx, hud, r.x + pad, r.y + r.h * 0.22, r.w - mix - 3 * pad, true);
       modelMix(ctx, hud, r.x + r.w - mix - pad, r.y, mix, [r.h * 0.13, r.h * 0.18, r.h * 0.36], 13, false);
-      headline(ctx, hud, r.x + r.w / 2, r.y + r.h * 0.88, r.w - 2 * pad, Math.max(18, 62 * u));
+      headline(ctx, hud, r.x + r.w / 2, r.y + r.h * (split ? 0.79 : 0.88), r.w - 2 * pad, Math.max(18, (split ? 54 : 62) * u), r.y + r.h * 0.97, 17);
     }
   },
 };
@@ -575,9 +597,9 @@ function callout(ctx, hud) {
 
   const left = x + pad, max = width - pad * 2;
   let base = y + pad * 0.7 + titleSize * 0.85;
-  const swatch = titleSize * 0.46;
+  const swatch = titleSize * 0.2;       // the agent's colour as a bar, as in the roster: the shapes belong to the tools
   ctx.fillStyle = identity;
-  ctx.fillRect(left, base - titleSize * 0.33 - swatch / 2, swatch, swatch);
+  ctx.fillRect(left, base - titleSize * 0.74, swatch, titleSize * 0.8);
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
   ctx.font = `700 ${titleSize}px ${MONO}`;
@@ -598,7 +620,17 @@ function callout(ctx, hud) {
     write(agent.name, T.text2, nameX);
     base = line;
   }
-  write(agent.model || '—', T.text2);
+  const dot = left + font * 0.28, mid = base - font * 0.33;
+  if (agent.kind === 'workflow') {      // it only groups agents: a hollow diamond, as in the roster
+    const d = font * 0.3;
+    ctx.beginPath();
+    ctx.moveTo(dot, mid - d); ctx.lineTo(dot + d, mid); ctx.lineTo(dot, mid + d); ctx.lineTo(dot - d, mid);
+    ctx.closePath();
+    ctx.strokeStyle = identity;
+    ctx.lineWidth = Math.max(1, 1.4 * u);
+    ctx.stroke();
+  } else T.mark(ctx, agent.app, dot, mid, font * 0.56);   // the tool, before its model
+  write(agent.kind === 'workflow' ? 'workflow' : agent.model || '—', T.text2, left + font * 0.56 + 8 * u);
   base += row;
   const mark = font * 0.56, after = left + mark + 8 * u;
   T.glyph(ctx, agent.status, left + mark / 2, base - font * 0.33, mark, state);

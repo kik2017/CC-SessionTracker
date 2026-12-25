@@ -147,7 +147,7 @@ function feed() {
 /* ---------- EVENT STREAM ---------- */
 
 const stream = feed();
-let lastSeq = null;   // null until the first frame after a reset: what is there then just appears
+let lastSeq = null, lastPin = null;   // null until the first frame after a reset: what is there then just appears
 const clocks = new WeakMap();
 let density = { log: null, slots: 0, bars: [] };
 
@@ -219,7 +219,7 @@ function drawDensity(ctx, hud, rect, g, width) {
 }
 
 const newestSeq = log => (log.length ? log[log.length - 1].seq : -1);
-const common = hud => `${hud.frame}|${hud.mode}|${hud.power}|${hud.finale}|${hud.reducedMotion}|${hud.focus?.tag ?? ''}`;
+const common = hud => `${hud.frame}|${hud.mode}|${hud.power}|${hud.finale}|${hud.reducedMotion}|${hud.focus?.tag ?? ''}|${hud.pinned?.tag ?? ''}`;
 
 Show.panel('logMain', {
   fps: 10,
@@ -231,7 +231,12 @@ Show.panel('logMain', {
   },
   draw(ctx, hud, rect) {
     const { log, time } = hud;
-    const newest = newestSeq(log);
+    const newest = newestSeq(log), pinned = hud.pinned ?? null;
+    if (pinned !== lastPin) {   // another log altogether: it is simply there
+      lastPin = pinned;
+      stream.reset();
+      lastSeq = null;
+    }
     if (lastSeq !== null && newest > lastSeq) {
       let from = log.length;
       while (from > 0 && log[from - 1].seq > lastSeq) from--;
@@ -248,7 +253,8 @@ Show.panel('logMain', {
     const charGuess = Math.max(9, 18 * hud.u) * 0.55;
     const strip = hud.frame === 'portrait' ? Math.max(44 * hud.u, rect.w - 48 * charGuess) : Math.max(24, 54 * hud.u);
     const g = panelHead(ctx, hud, rect, {
-      label: 'EVENT STREAM', note: newest < 0 ? '' : `${number.format(newest)} REC`, noteColor: T.iris,
+      label: 'EVENT STREAM', noteColor: T.iris,
+      note: pinned ? `ONLY ${pinned.tag}` : newest < 0 ? '' : `${number.format(newest)} REC`,
       live: true, maxRows: 30, reserve: strip + Math.max(6, 10 * hud.u),
     });
     const { ch, left, right } = g;
@@ -330,6 +336,7 @@ Show.panel('logMain', {
 const samples = feed();   // never told of arrivals: a new line simply appears, in one repaint
 let lines = [], sampledAt = -Infinity, sampledIndex = -1, sampleCount = 0;
 let sampled = new WeakMap();   // the status each agent had in its newest line
+let snapPin = null;            // the one agent the panel is about while it is pinned
 
 const isActive = a => a.status === 'working' || a.status === 'waiting';
 function snapshot(agent) {
@@ -347,7 +354,7 @@ function snapshot(agent) {
 
 // The agents still to be written about: the busy ones, and any whose status has changed since its last
 // line. With nothing left the panel comes to rest.
-const pending = hud => hud.agents.filter(a => isActive(a) || sampled.get(a) !== a.status);
+const pending = hud => hud.agents.filter(a => (!hud.pinned || a === hud.pinned) && (isActive(a) || sampled.get(a) !== a.status));
 
 function isDue(hud) {
   if (!hud.agents.length) return false;
@@ -362,7 +369,8 @@ function sample(hud) {
   sampleCount++;
   if (!lines.length) {
     // a new tree: the panel starts with one line for every agent, the busy ones at the bottom
-    lines = [...agents.filter(a => !isActive(a)), ...agents.filter(isActive)].slice(-20).map(snapshot);
+    lines = [...agents.filter(a => !isActive(a)), ...agents.filter(isActive)]
+      .filter(a => !hud.pinned || a === hud.pinned).slice(-20).map(snapshot);
     return;
   }
   // afterwards one line about the next of them, in turn
@@ -384,13 +392,18 @@ Show.panel('logSnap', {
     sampled = new WeakMap();
   },
   draw(ctx, hud, rect) {
+    if (snapPin !== (hud.pinned ?? null)) {   // pinned: only its own lines, from now on; let go: everyone's again
+      snapPin = hud.pinned ?? null;
+      lines = lines.filter(line => line.agent === snapPin);
+      sampledAt = -Infinity;
+    }
     if (isDue(hud)) sample(hud);
 
     const active = hud.totals.working + hud.totals.waiting;
     ctx.save();
     const g = panelHead(ctx, hud, rect, {
       label: 'NODE SNAPSHOTS', noteColor: T.text2,
-      note: active ? `${active} ACTIVE` : hud.agents.length ? `${hud.agents.length} NODES` : '',
+      note: hud.pinned ? `ONLY ${hud.pinned.tag}` : active ? `${active} ACTIVE` : hud.agents.length ? `${hud.agents.length} NODES` : '',
       live: false, maxRows: SAMPLE_ROWS, reserve: 0,
     });
     const { ch, right } = g;
