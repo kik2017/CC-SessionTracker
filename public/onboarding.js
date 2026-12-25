@@ -201,11 +201,13 @@ function received(tool) {
     if (!heard.hook) return isOn(tool) ? [line('No event received yet. Start a session or send a message in Claude Code.')] : [];
     return [line(`Events received: last one ${ago(heard.hook.last)} · first on ${dayOf(heard.hook.first)}`)];
   }
+  // once a hook event has been heard it is told, whatever the settings file says now
+  const alerts = alertsOn() || !!heard.hook;
   return [
     (s.reading || heard.files) && line(heard.files ? `Session files: last read ${ago(heard.files.last)}` : 'Session files: nothing read yet'),
-    alertsOn() && line(heard.hook ? `Approval alerts: last hook event ${ago(heard.hook.last)}`
+    alerts && line(heard.hook ? `Approval alerts: last hook event ${ago(heard.hook.last)}`
       : 'Approval alerts: no hook event received yet. Choose Trust in Codex, then start a session.'),
-    alertsOn() && line(heard.ask ? `Last permission request seen ${ago(heard.ask.last)}` : 'No permission request seen yet.'),
+    alerts && line(heard.ask ? `Last permission request seen ${ago(heard.ask.last)}` : 'No permission request seen yet.'),
   ].filter(Boolean);
 }
 

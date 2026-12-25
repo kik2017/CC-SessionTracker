@@ -1,7 +1,9 @@
 // Show tab style "Neural Reactor": a white-hot core, one ring per generation, light that travels
-// when something really happens. Contract: SCHEMA.md sections 4 and 6.
-// The reactor itself is always ice. Each node's end shows its tool in the core and its state on the rim
-// (ShowTheme.node). With a node pinned, its line back to the core is lit and the rest stands back.
+// when something really happens. Contract: SCHEMA.md sections 4, 6, 9.7 and 9.12.
+// The reactor is ice, and turns to the waiting colour while somebody is waited for. It moves only while
+// something works; at idle a live view keeps one slow heartbeat, a resting animation. Each node's end
+// shows its tool in the core and its state on the rim (ShowTheme.node). With a node pinned, its line back
+// to the core is lit and the rest stands back.
 'use strict';
 (() => {
 
@@ -13,11 +15,56 @@ const RX = 0.22, RY = 0.33;
 const GROW = 0.35;            // seconds for the impulse, and then for the blossom
 const MAX_DROPS = 100;
 const RAIN = '0101010011{}[]()<>/\\|+-×÷=≠∑∂√≈';
+// How much of its working pace each ambient motion keeps while nothing is working, in a live view:
+// 0 holds it still.
+const IDLE_ROCK = 0;       // the whole tree rocking
+const IDLE_ORBIT = 0;      // the orbit lines, their beads and the shells
+const IDLE_BREATH = 0;     // the core's size swelling and the glow of working nodes
+const IDLE_RAIN = 0;       // the symbol columns
+const RAIN_MOVES = true;   // false: the symbol columns never move, working or not
+const HEART_PERIOD = 4;    // the resting glow at idle: seconds a beat
+const HEART_DEPTH = 0.2;   // and how far it rises and falls; 0 is a steady glow
+const PACE = { rock: IDLE_ROCK, orbit: IDLE_ORBIT, breath: IDLE_BREATH, rain: IDLE_RAIN };
 const MONO = 'ui-monospace, "Cascadia Mono", Consolas, monospace';
 
 const clamp = (v, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, v));
 const ease = p => p * p * (3 - 2 * p);
 const easeOut = p => 1 - (1 - p) ** 3;
+const approach = (from, to, step) => (from === undefined ? to : from + clamp(to - from, -step, step));
+const mix = (a, b, t) => '#' + [1, 3, 5].map(i => Math.round(parseInt(a.slice(i, i + 2), 16) * (1 - t) +
+  parseInt(b.slice(i, i + 2), 16) * t).toString(16).padStart(2, '0')).join('');
+// what each ice becomes while somebody is waited for, and the colour part of the way there
+const WARM = { [T.ice]: T.status.waiting, [T.iceHot]: mix(T.status.waiting, T.iceHot, 0.5), [T.iceDeep]: mix(T.status.waiting, T.bg, 0.45) };
+const tint = (ice, warm) => (warm ? mix(ice, WARM[ice], warm) : ice);
+
+// What the scene says is going on (SCHEMA.md 9.7 and 9.12), eased so that nothing snaps.
+// Every ambient motion reads one of `clocks`, which run while something works and hold their places
+// otherwise. `warm` is how far the centrepiece has turned to the waiting colour; `glow` is what its glow
+// is multiplied by: the slow pulse of a wait with nothing working, or the heartbeat of a live view at idle.
+function mood() {
+  let state = null, busy = false, go = 0, warm = 0, beat = 0, heart = 0;
+  const clocks = { rock: 0, orbit: 0, breath: 0, rain: 0 };
+  return scene => {
+    const { totals, time, dt, reducedMotion: still, finale } = scene;
+    const told = scene.state ?? (totals.waiting ? 'waiting' : totals.working ? 'working' : 'idle');
+    const first = state === null;
+    if (told !== 'offline' || first) {   // offline changes nothing: what was there is held
+      state = told !== 'offline' ? told : totals.waiting ? 'waiting' : 'idle';
+      busy = state === 'working' || (state === 'waiting' && totals.working > 0);
+    }
+    const stalled = state === 'waiting' && !busy;
+    const step = first ? 1 : dt / 0.5;
+    go = approach(go, busy && !finale && !still ? 1 : 0, step);
+    warm = approach(warm, state === 'waiting' ? 1 : 0, step);
+    beat = approach(beat, stalled && !finale && !still ? 1 : 0, step);
+    heart = approach(heart, state === 'idle' && scene.mode !== 'replay' && !still ? 1 : 0, step);
+    for (const name in PACE) clocks[name] += dt * (go + heart * PACE[name]);
+    const glow = 1 + 0.28 * beat * Math.sin(time * TAU / 2.8) + HEART_DEPTH * heart * Math.sin(time * TAU / HEART_PERIOD);
+    return { state, stalled, clocks, glow, warm: Math.round(warm * 12) / 12, atRest: state === 'idle' || !!finale };
+  };
+}
+// light travels to or from a node only if something there can be going on
+const travels = (node, scene, m) => !scene.reducedMotion && !m.stalled && node.status !== 'waiting';
 const overshoot = p => 1 + 2.6 * (p - 1) ** 3 + 1.6 * (p - 1) ** 2;
 // Wide only: a branch pointing nearly straight up or down leans to one side as a whole, so that its
 // generations do not bunch against the headline. Depends only on fixed places, so nothing moves.
@@ -74,22 +121,23 @@ function ring(ctx, x, y, r, color, width, alpha = 1, from = 0, to = TAU) {
   ctx.globalAlpha = 1;
 }
 
-// the core's bright ball, drawn once
-let pearl = null;
-function pearlSprite() {
-  if (pearl) return pearl;
-  pearl = document.createElement('canvas');
-  pearl.width = pearl.height = 192;
-  const g = pearl.getContext('2d');
+// the core's bright ball, drawn once in each colour
+const pearls = [];
+function pearlSprite(amber) {
+  const at = amber ? 1 : 0;
+  if (pearls[at]) return pearls[at];
+  const image = pearls[at] = document.createElement('canvas');
+  image.width = image.height = 192;
+  const g = image.getContext('2d');
   const fill = g.createRadialGradient(77, 75, 0, 96, 96, 96);
-  fill.addColorStop(0, T.iceHot);
-  fill.addColorStop(0.55, T.iceHot);
-  fill.addColorStop(1, T.alpha(T.ice, 0.88));
+  fill.addColorStop(0, tint(T.iceHot, at));
+  fill.addColorStop(0.55, tint(T.iceHot, at));
+  fill.addColorStop(1, T.alpha(tint(T.ice, at), 0.88));
   g.fillStyle = fill;
   g.beginPath();
   g.arc(96, 96, 96, 0, TAU);
   g.fill();
-  return pearl;
+  return image;
 }
 
 /* The host paints the background; these are only the specks and symbols over it. */
@@ -113,7 +161,7 @@ function dust(w, h, scale, lite) {
   return image;
 }
 
-// Six slow columns of symbols at each outer edge. Made up here; nothing to do with any session.
+// Six slow columns of symbols at each outer edge. Made up here, the same set every time.
 function makeRain() {
   const next = random(41);
   return Array.from({ length: 12 }, (_, i) => ({
@@ -277,8 +325,8 @@ function create() {
   const rain = makeRain();
   let back = null, backKey = '';
   let strips = [], stripKey = '';
-  let linkFade = null;
-  let drops = [], pulseAt = null;
+  const linkFades = new Map();
+  let drops = [], pulseAt = null, read = mood(), coreLevel;
 
   // each column's forty symbols are drawn once into a strip, which then only slides
   function rainStrips(size, step, scale) {
@@ -322,7 +370,7 @@ function create() {
     }
   }
 
-  function onEvent(event, time, reduced) {
+  function onEvent(event, time, travel) {
     const node = event.node, s = node.s;
     if (event.type === 'spawn') {
       const after = node.parent?.s.spawnAt;
@@ -334,24 +382,27 @@ function create() {
       s.toolAt = time;
       s.toolName = String(event.tool || '').toUpperCase();
     } else if (event.type === 'tokens') {
-      s.fedAt = time;
-      if (reduced) return;
+      if (!travel) { s.fedAt = time; return; }   // a brief glow where it stands instead
       const count = clamp(Math.floor(Math.log2(1 + event.amount / 1500)), 1, 9);
       for (let i = 0; i < count && drops.length < MAX_DROPS; i++) {
-        drops.push({ node, u: -i * 0.22 - Math.random() * 0.1, angle: Math.random() * TAU });
+        drops.push({ node, u: -i * 0.22, angle: (node.index + i) * 2.399963 });
       }
     }
   }
 
-  function drawLink(ctx, node, time, u, reduced, boost) {
+  function drawLink(ctx, node, scene, u, boost, m) {
+    const { time } = scene, reduced = !travels(node, scene, m);
     const s = node.s;
     const age = s.spawnAt === undefined ? Infinity : time - s.spawnAt;
     if (age < 0) return;
     const grown = reduced ? 1 : ease(clamp(age / GROW));
     const c = curve(node);
     const status = node.status;
-    // links are ice; the status only sets how brightly
-    const own = { working: 1, waiting: 0.74, failed: 0.56, done: 0.56 + boost * 0.4, idle: 0.36 }[status] ?? 0;
+    // links are ice; the status only sets how brightly. A working node's link stays ice through a wait.
+    const warm = status === 'working' && !m.stalled ? 0 : m.warm;
+    s.str = approach(s.str, { working: 1, waiting: 0.74, failed: 0.56, done: 0.56, idle: 0.36 }[status] ?? 0, scene.dt * 1.2);
+    s.work = approach(s.work, status === 'working' ? 1 : 0, scene.dt * 2);
+    const own = s.str + (status === 'done' ? boost * 0.4 : 0);
     const lit = node.lit || 0, back = 1 - 0.72 * (node.dim || 0);
     const strength = (own + (1 - own) * lit) * back;
     const deep = node.depth > 1 ? 0.88 : 1;
@@ -359,16 +410,19 @@ function create() {
     const fadeIn = reduced ? clamp(age / GROW) : 1;
 
     ctx.globalAlpha = 0.34 * fadeIn * back;
-    ctx.fillStyle = T.iceDeep;
+    ctx.fillStyle = tint(T.iceDeep, warm);
     band(ctx, c, grown, wide, thin);
     ctx.fill();
     if (strength > 0) {
       // one gradient from 0 to 1, laid along each link's own chord as it is filled
+      const colour = tint(T.ice, warm);
+      let linkFade = linkFades.get(colour);
       if (!linkFade) {
         linkFade = ctx.createLinearGradient(0, 0, 1, 0);
-        linkFade.addColorStop(0, T.alpha(T.ice, 0.16));
-        linkFade.addColorStop(0.55, T.alpha(T.ice, 0.62));
-        linkFade.addColorStop(1, T.ice);
+        linkFade.addColorStop(0, T.alpha(colour, 0.16));
+        linkFade.addColorStop(0.55, T.alpha(colour, 0.62));
+        linkFade.addColorStop(1, colour);
+        linkFades.set(colour, linkFade);
       }
       const dx = c[4] - c[0], dy = c[5] - c[1];
       const lay = () => {
@@ -382,8 +436,9 @@ function create() {
       ctx.globalAlpha = strength * fadeIn;
       band(ctx, c, grown, wide * 0.6, thin);
       lay();
-      if (status === 'working' || boost > 0 || lit > 0) {
-        ctx.globalAlpha *= 0.3 + 0.25 * lit;
+      const halo = Math.max(s.work, (status === 'done' && boost > 0) || lit > 0 ? 1 : 0);
+      if (halo > 0) {
+        ctx.globalAlpha *= (0.3 + 0.25 * lit) * halo;
         band(ctx, c, grown, wide * 2.2, thin * 3);
         lay();
       }
@@ -405,10 +460,13 @@ function create() {
   }
 
   // droplets of light travelling inward, link by link, to the core: tokens, so copper
-  function drawDrops(ctx, scene, cx, cy, u, H) {
+  function drawDrops(ctx, scene, cx, cy, u, H, m) {
     const alive = [];
+    // a wait with nothing working stops them where they are and takes them away; at idle they hurry home
+    const rush = m.state === 'idle' ? 2.5 : 1, left = m.stalled ? 1 - m.warm : 1;
+    if (!left) drops = [];
     for (const drop of drops) {
-      drop.u += scene.dt / (drop.node.parent ? 0.7 : 1.3);
+      if (!m.stalled) drop.u += scene.dt * rush / (drop.node.parent ? 0.7 : 1.3);
       let x, y, fade = 1;
       if (drop.u >= 1) {
         if (!drop.node.parent?.parent) continue;
@@ -426,14 +484,14 @@ function create() {
         y = cy + Math.sin(a) * r;
         fade = Math.sin(Math.PI * drop.u);
       }
-      glow(ctx, T.copper, x, y, 12 * u, 0.95 * fade);
-      glow(ctx, T.iceHot, x, y, 3.6 * u, 0.8 * fade);
+      glow(ctx, T.copper, x, y, 12 * u, 0.95 * fade * left);
+      glow(ctx, T.iceHot, x, y, 3.6 * u, 0.8 * fade * left);
     }
     drops = alive;
   }
 
-  function drawNode(ctx, node, scene, u, H, boost) {
-    const { time, reducedMotion: reduced } = scene;
+  function drawNode(ctx, node, scene, u, H, boost, m) {
+    const { time } = scene, reduced = !travels(node, scene, m);
     const s = node.s;
     const age = s.spawnAt === undefined ? Infinity : time - s.spawnAt - (reduced ? 0 : GROW);
     if (age < 0) return;
@@ -450,11 +508,13 @@ function create() {
     let size = r;
 
     ctx.globalCompositeOperation = 'lighter';
-    if (s.fedAt !== undefined && reduced && time - s.fedAt < 0.5) glow(ctx, T.copper, x, y, r * 6, 0.45);
+    if (s.fedAt !== undefined && time - s.fedAt < 0.5) glow(ctx, T.copper, x, y, r * 6, 0.45);
     if (reduced && age < 0.6) glow(ctx, T.iceHot, x, y, r * 6, 0.6 * (1 - age / 0.6));
 
+    // a node that has just stopped working lets its glow go rather than dropping it
+    if (status === 'idle' && s.work > 0) glow(ctx, T.status.working, x, y, r * 5, 0.5 * s.work * light);
     if (status === 'working') {
-      const breath = reduced ? 0.5 : 0.5 + 0.5 * Math.sin(time * 1.7 + s.phase);
+      const breath = scene.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(m.clocks.breath * 1.7 + s.phase);
       glow(ctx, hue, x, y, r * (4.6 + breath), (0.4 + 0.24 * breath) * light);
     } else if (status === 'waiting') {
       size = r * 1.15;
@@ -480,17 +540,18 @@ function create() {
     }
     ctx.globalCompositeOperation = 'source-over';
     size = Math.max(size, least);
-    node.rim = T.node(ctx, { app: node.app, status }, x, y, size, { time, still: reduced, alpha: status === 'idle' ? 0.85 * light : light });
+    const still = scene.reducedMotion || m.atRest;
+    node.rim = T.node(ctx, { app: node.app, status }, x, y, size, { time, still, alpha: status === 'idle' ? 0.85 * light : light });
     if (node.kind === 'workflow') ring(ctx, x, y, size * 2.45, T.ice, u, 0.45 * grow);
   }
 
   // Jarvis only: more intersecting orbits with a bead on each, and two segmented shells
-  function drawShells(ctx, cx, cy, u, r, power, clock, lite) {
+  function drawShells(ctx, cx, cy, u, r, power, clock, lite, warm) {
     // radii in r, starting tilt, turn speed, bead speed
     const orbits = [[2.3, 0.62, 2.25, -0.41, 1.9], [3.9, 1.75, 0.95, 0.29, -1.3], [4.6, 1.3, -1.9, -0.13, 0.9], [2.75, 2.45, 0.35, 0.36, -2.2], [4.4, 0.55, -0.5, 0.1, 1.5]];
     orbits.forEach(([rx, ry, tilt, speed, run], i) => {
       if (lite && i % 2) return;
-      const turn = tilt + clock * speed, color = i % 2 ? T.iceDeep : T.ice;
+      const turn = tilt + clock * speed, color = tint(i % 2 ? T.iceDeep : T.ice, warm);
       ctx.globalAlpha = (i < 2 ? 0.55 : 0.34) * power;
       ctx.strokeStyle = color;
       ctx.lineWidth = (i % 3 === 0 ? 1.8 : 0.9) * u;
@@ -498,13 +559,13 @@ function create() {
       ctx.ellipse(cx, cy, r * rx, r * ry, turn, 0, TAU);
       ctx.stroke();
       const a = i * 1.7 + clock * run, x = r * rx * Math.cos(a), y = r * ry * Math.sin(a);
-      glow(ctx, T.iceHot, cx + x * Math.cos(turn) - y * Math.sin(turn), cy + x * Math.sin(turn) + y * Math.cos(turn), 6 * u, 0.9 * power);
+      glow(ctx, tint(T.iceHot, warm), cx + x * Math.cos(turn) - y * Math.sin(turn), cy + x * Math.sin(turn) + y * Math.cos(turn), 6 * u, 0.9 * power);
     });
     for (const [radius, width, parts, speed, color, alpha] of [[1.45, 3.2, 3, 0.7, T.ice, 0.8], [1.95, 1.4, 14, -0.45, T.iceHot, 0.45]]) {
       if (lite && parts > 3) continue;
       const from = clock * speed;
       ctx.globalAlpha = alpha * power;
-      ctx.strokeStyle = color;
+      ctx.strokeStyle = tint(color, warm);
       ctx.lineWidth = width * u;
       for (let i = 0; i < parts; i++) {
         ctx.beginPath();
@@ -515,22 +576,23 @@ function create() {
     ctx.globalAlpha = 1;
   }
 
-  function drawCore(ctx, root, scene, cx, cy, u, H, boost) {
+  function drawCore(ctx, root, scene, cx, cy, u, H, boost, m) {
     const { time, reducedMotion: reduced, zoom = 1, power: mode } = scene;
+    const { warm, glow: swell } = m, ice = tint(T.ice, warm), hot = tint(T.iceHot, warm);
     // Jarvis magnifies the whole style; its core is also built up, to about twice the Clean one on screen
     const dense = zoom > 1, K = dense ? 2 / zoom : 1;
     const s = root?.s ?? {};
     const status = root ? root.status : 'idle';
-    const power = { working: 1, waiting: 0.82, idle: 0.72, done: 0.82, failed: 0.72 }[status] ?? 0.7;
-    const clock = reduced ? 0 : time;
-    const r = H * 0.03 * (reduced ? 1 : 1 + 0.035 * Math.sin(clock * 1.3));
+    const power = coreLevel = approach(coreLevel, { working: 1, waiting: 0.82, idle: 0.72, done: 0.82, failed: 0.72 }[status] ?? 0.7, scene.dt * 0.6);
+    const clock = reduced ? 0 : m.clocks.orbit;
+    const r = H * 0.03 * (reduced ? 1 : 1 + 0.035 * Math.sin(m.clocks.breath * 1.3));
 
     ctx.globalCompositeOperation = 'lighter';
-    glow(ctx, T.ice, cx, cy, r * 11 * Math.min(K, 1.2), 0.42 * power + boost * 0.18);
+    glow(ctx, ice, cx, cy, r * 11 * Math.min(K, 1.2), (0.42 * power + boost * 0.18) * swell);
     // the glows stay short of solid, so the orbit lines read through the middle
-    glow(ctx, T.ice, cx, cy, r * 4.9 * K, 0.55 * power);
-    glow(ctx, T.iceHot, cx, cy, r * 2.4 * (dense ? 1.25 : 1), 0.75 * power);
-    if (reduced && s.fedAt !== undefined && time - s.fedAt < 0.5) glow(ctx, T.copper, cx, cy, r * 4, 0.35);
+    glow(ctx, ice, cx, cy, r * 4.9 * K, 0.55 * power * swell);
+    glow(ctx, hot, cx, cy, r * 2.4 * (dense ? 1.25 : 1), Math.min(0.75, 0.75 * power * swell));
+    if (s.fedAt !== undefined && time - s.fedAt < 0.5) glow(ctx, T.copper, cx, cy, r * 4, 0.35);
 
     // three thin tilted filaments, the near half brighter than the far half
     const filaments = [[2.94, 1.01, 0.4, 0.23, T.ice], [3.5, 1.33, -0.95, -0.17, T.iceHot], [4.13, 0.9, 1.65, 0.12, T.iceDeep]];
@@ -538,7 +600,7 @@ function create() {
       const turn = tilt + clock * speed;
       for (const [from, to, alpha] of [[0, Math.PI, 0.8], [Math.PI, TAU, 0.28]]) {
         ctx.globalAlpha = alpha * power;
-        ctx.strokeStyle = color;
+        ctx.strokeStyle = tint(color, warm);
         ctx.lineWidth = 1.45 * u;
         ctx.beginPath();
         ctx.ellipse(cx, cy, r * rx * K, r * ry * K, turn, from, to);
@@ -546,33 +608,36 @@ function create() {
       }
     }
     ctx.globalAlpha = 1;
-    if (dense) drawShells(ctx, cx, cy, u, r * K, power, clock, mode === 'lite');
+    if (dense) drawShells(ctx, cx, cy, u, r * K, power, clock, mode === 'lite', warm);
     ctx.globalCompositeOperation = 'source-over';
 
-    ctx.globalAlpha = 0.35 + 0.65 * power;
     const solid = r * 0.66;   // the nucleus; rings and marks are still measured from r
-    ctx.drawImage(pearlSprite(), cx - solid, cy - solid, solid * 2, solid * 2);
+    for (const [amber, share] of [[false, warm < 1 ? 1 : 0], [true, warm]]) {
+      if (!share) continue;
+      ctx.globalAlpha = (0.35 + 0.65 * power) * share;
+      ctx.drawImage(pearlSprite(amber), cx - solid, cy - solid, solid * 2, solid * 2);
+    }
     ctx.globalAlpha = 1;
 
     ctx.globalCompositeOperation = 'lighter';
     const ignite = s.toolAt === undefined ? 1 : (time - s.toolAt) / 0.45;
-    if (ignite < 1) glow(ctx, T.iceHot, cx, cy, r * 5, 0.75 * (1 - ignite));
+    if (ignite < 1) glow(ctx, hot, cx, cy, r * 5, 0.75 * (1 - ignite));
     ctx.globalCompositeOperation = 'source-over';
 
-    // the root's own state: a node's end on the rim of the core, which itself stays ice
+    // the root's own state: a node's end on the rim of the core
     if (!root) return;
     const hue = T.status[status] || T.status.idle;
     if (status === 'waiting') {
-      ring(ctx, cx, cy, r * 1.6, hue, 2.6 * u, reduced ? 1 : 0.7 + 0.3 * Math.sin(time * TAU / 2.8), -Math.PI / 2 + 0.45, Math.PI * 1.5 - 0.45);
+      ring(ctx, cx, cy, r * 1.6, hue, 2.6 * u, reduced || m.atRest ? 1 : 0.7 + 0.3 * Math.sin(time * TAU / 2.8), -Math.PI / 2 + 0.45, Math.PI * 1.5 - 0.45);
     } else if (status === 'failed') {
       ring(ctx, cx, cy, r * 1.6, hue, 2.6 * u, 1, -0.35, 2.35);
       ring(ctx, cx, cy, r * 1.6, hue, 2.6 * u, 1, 2.95, 5.45);
     }
-    T.node(ctx, root, cx, cy + r * 1.6, Math.max(r * 0.42, T.least(scene, root)), { time, still: reduced });
+    T.node(ctx, root, cx, cy + r * 1.6, Math.max(r * 0.42, T.least(scene, root)), { time, still: reduced || m.atRest });
   }
 
   // tool names that appear for a moment, and real names when the viewer asked for them
-  function drawText(ctx, scene, u, H) {
+  function drawText(ctx, scene, u, H, m) {
     const { w, time, safe, nodes, zoom = 1 } = scene;
     // most frames have nothing to write
     if (!nodes.some(n => n.label || time - n.s.toolAt < 1.5)) return;
@@ -586,6 +651,10 @@ function create() {
       bottom = Math.min(bottom, cy + H * 0.47 / zoom);
     }
     const boxes = [];
+    // while somebody is waited for, the host writes the words and the clock just below the core
+    const clockAt = m.state === 'waiting' && { left: cx - H * 0.17, right: cx + H * 0.17, top: cy + H * 0.015 / zoom, bottom: cy + H * 0.21 };
+    const covers = box => clockAt && box.right > clockAt.left && box.left < clockAt.right
+      && box.y + size * 0.6 > clockAt.top && box.y - size * 0.6 < clockAt.bottom;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
@@ -612,6 +681,7 @@ function create() {
       if (age >= 1.5 || s.x === undefined) continue;
       const lift = node.parent ? H * 0.026 : H * 0.135;
       const box = place(s.toolName, s.x, s.y - lift);
+      if (covers(box)) continue;
       write(s.toolName, box.x, box.y, T.irisHi, clamp((1.5 - age) / 0.3));
       boxes.push(box);
     }
@@ -629,7 +699,10 @@ function create() {
         while (text.length > 1 && ctx.measureText(text + '…').width > limit) text = text.slice(0, -1);
         text += '…';
       }
-      const box = place(text, node.s.x, node.s.y + H * (node.parent ? 0.03 : 0.135));
+      let box = place(text, node.s.x, node.s.y + H * (node.parent ? 0.03 : 0.135));
+      // out of the clock's way: the root's name goes above the core, another's above its node or nowhere
+      if (covers(box)) box = place(text, node.s.x, node.s.y - (node.parent ? H * 0.03 : H * 0.135 + size * 1.4));
+      if (covers(box)) continue;
       // no overlapping labels: the more urgent one stays
       if (boxes.some(b => Math.abs(b.y - box.y) < size * 1.25 && box.left < b.right + 4 && box.right > b.left - 4)) continue;
       boxes.push(box);
@@ -641,6 +714,8 @@ function create() {
     reset() {
       drops = [];
       pulseAt = null;
+      read = mood();
+      coreLevel = undefined;
     },
 
     frame(ctx, scene) {
@@ -648,13 +723,13 @@ function create() {
       const lite = scene.power === 'lite';
       const H = safe.h, u = H / 700;
       const cx = safe.x + safe.w / 2, cy = safe.y + H * 0.505;
-      const clock = reduced ? 0 : time;
+      const m = read(scene);
 
       const scale = Math.min(3, ctx.getTransform().a || 1);
       const key = `${w}x${h}@${scale}/${lite}`;
       if (key !== backKey) { backKey = key; back = dust(w, h, scale, lite); }
       ctx.drawImage(back, 0, 0, w, h);
-      drawRain(ctx, w, h, H, clock, scale, lite);
+      drawRain(ctx, w, h, H, RAIN_MOVES && !reduced ? m.clocks.rain : 0, scale, lite);
 
       layout(nodes);
       // A wide canvas has room beside the safe box: the same places are stretched, never reassigned.
@@ -674,8 +749,8 @@ function create() {
       const spare = 16 + H * 0.038;   // and the widest a node's rings get
       const across = Math.max(1, w / 2 / zoom - spare);
       const up = Math.max(1, cy / zoom - spare), down = Math.max(1, (h - cy) / zoom - spare);
-      // a slow shallow rock gives depth: size and brightness differ by about a fifth
-      const yaw = reduced ? 0 : Math.sin(time * 0.17) * 0.22;
+      // a slow shallow rock gives depth while something works: size and brightness differ by about a fifth
+      const yaw = reduced ? 0 : Math.sin(m.clocks.rock * 0.17) * 0.22;
       for (const node of nodes) {
         const s = node.s;
         if (!node.parent) { s.x = cx; s.y = cy; s.k = 1; s.a ??= -Math.PI / 2; continue; }
@@ -694,7 +769,7 @@ function create() {
       }
       part(nodes.filter(n => n.parent && n.s.x !== undefined), cy - up, cy + down);
       for (const node of nodes) node.at = { x: node.s.x, y: node.s.y };   // for the host's callout
-      for (const event of events) onEvent(event, time, reduced);
+      for (const event of events) onEvent(event, time, travels(event.node, scene, m));
 
       // the end of a replay: one pulse from the core, finished branches glow
       if (scene.finale) pulseAt ??= time + 0.4;
@@ -703,17 +778,17 @@ function create() {
       const boost = since < 0 ? 0 : reduced ? Math.max(0.6, 1 - since) : ease(clamp(since / 0.8));
 
       const ordered = nodes.filter(n => n.parent).sort((a, b) => a.s.k - b.s.k);
-      for (const node of ordered) drawLink(ctx, node, time, u, reduced, node.status === 'done' ? boost : 0);
+      for (const node of ordered) drawLink(ctx, node, scene, u, node.status === 'done' ? boost : 0, m);
       ctx.globalCompositeOperation = 'lighter';
-      drawDrops(ctx, scene, cx, cy, u, H);
+      drawDrops(ctx, scene, cx, cy, u, H, m);
       ctx.globalCompositeOperation = 'source-over';
-      drawCore(ctx, root, scene, cx, cy, u, H, boost);
-      for (const node of ordered) drawNode(ctx, node, scene, u, H, boost);
+      drawCore(ctx, root, scene, cx, cy, u, H, boost, m);
+      for (const node of ordered) drawNode(ctx, node, scene, u, H, boost, m);
 
       if (!reduced && since >= 0 && since < 1.6) {
         const p = easeOut(since / 1.6);
         ctx.globalCompositeOperation = 'lighter';
-        ctx.strokeStyle = T.ice;
+        ctx.strokeStyle = tint(T.ice, m.warm);
         for (const [width, alpha] of [[9, 0.14], [2.2, 0.7]]) {
           ctx.globalAlpha = alpha * (1 - since / 1.6);
           ctx.lineWidth = width * u;
@@ -724,7 +799,7 @@ function create() {
         ctx.globalAlpha = 1;
         ctx.globalCompositeOperation = 'source-over';
       }
-      drawText(ctx, scene, u, H);
+      drawText(ctx, scene, u, H, m);
     },
   };
 }

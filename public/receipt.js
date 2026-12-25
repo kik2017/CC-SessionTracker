@@ -32,6 +32,15 @@ const el = (tag, className, ...content) => {
 
 /* ---------- words ---------- */
 
+// Whole seconds, rounded down. A row's counted part is rounded down by itself and the foot adds those up, so
+// that the rows a reader adds give exactly the foot, and no figure is above what was counted.
+const seconds = ms => Math.max(0, Math.floor(ms / 1000));
+// a length in the receipt (9.11): seconds are shown below an hour
+function written(s) {
+  if (s < 60) return `${s} s`;
+  return s < 3600 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${Math.floor(s / 3600)} h ${Math.floor(s / 60) % 60} min`;
+}
+
 const time = ts => new Date(ts).toLocaleTimeString('en-GB');
 const day = ts => new Date(ts).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 const isToday = ts => new Date(ts).toDateString() === new Date().toDateString();
@@ -64,6 +73,7 @@ function labelFor(item) {
 /* ---------- rows ---------- */
 
 const lengthOf = (item, now) => item.ms ?? (item.to ?? now) - item.from;
+const countedOf = (item, now) => item.counted ?? lengthOf(item, now);
 
 function waitRow(item, now) {
   const app = item.app === 'codex' ? 'codex' : 'claude';
@@ -81,11 +91,12 @@ function waitRow(item, now) {
     ended = line('Ended', `${why ? why + ' · ' : ''}not counted after this`);
   } else if (!open && item.end) ended = line('Ended', eventText(item.end, shown.names));
 
-  const overlap = item.counted !== undefined && ms - item.counted >= 1000
-    ? el('div', 'rc-overlap', `${CCDash.brief(ms - item.counted)} of this overlaps an earlier wait and is counted once`) : null;
+  // the difference of the two written figures, so that length less overlap is the counted part
+  const twice = seconds(ms) - seconds(countedOf(item, now));
+  const overlap = twice > 0 ? el('div', 'rc-overlap', `${written(twice)} of this overlaps an earlier wait and is counted once`) : null;
 
   return el('li', open ? 'rc-wait open' : 'rc-wait',
-    el('div', 'rc-line', el('span', 'rc-times', between(item.from, open ? null : item.to)), el('span', 'rc-length', CCDash.brief(ms))),
+    el('div', 'rc-line', el('span', 'rc-times', between(item.from, open ? null : item.to)), el('span', 'rc-length', written(seconds(ms)))),
     el('div', 'rc-node', mark, el('span', 'rc-name', labelFor(item)),
       shown.names && item.root ? el('span', 'rc-root', `· in ${item.root}`) : null),
     item.start ? line('Began', eventText(item.start, shown.names)) : null,
@@ -95,7 +106,7 @@ function waitRow(item, now) {
 
 function downRow(item, now) {
   return el('li', 'rc-down',
-    el('div', 'rc-line', el('strong', '', DOWNS[item.why] ?? 'Not recorded'), el('span', 'rc-length', CCDash.brief(lengthOf(item, now)))),
+    el('div', 'rc-line', el('strong', '', DOWNS[item.why] ?? 'Not recorded'), el('span', 'rc-length', written(seconds(lengthOf(item, now))))),
     el('div', 'rc-times', between(item.from, item.to)));
 }
 
@@ -170,17 +181,19 @@ function render(data, problem = '') {
   const items = Array.isArray(data?.items) ? data.items.filter(i => i && typeof i.from === 'number') : [];
   const waits = items.filter(i => i.type === 'wait');
   const count = data?.wait?.count ?? waits.length;
-  const counted = data?.wait?.ms ?? waits.reduce((sum, w) => sum + (w.counted ?? 0), 0);
+  const now = data?.now ?? Date.now();
+  // the rows' counted parts added up; only a list that was cut short has to take the feed's own total
+  const counted = data?.truncated && data.wait?.ms !== undefined ? seconds(data.wait.ms)
+    : waits.reduce((sum, w) => sum + seconds(countedOf(w, now)), 0);
   figure.textContent = !data || !count ? ''
-    : [CCDash.brief(counted), data.wait?.longestMs !== undefined ? CCDash.waitCount(count, data.wait.longestMs) : ''].filter(Boolean).join(' · ');
+    : [written(counted), data.wait?.longestMs !== undefined ? CCDash.waitCount(count, written(seconds(data.wait.longestMs))) : ''].filter(Boolean).join(' · ');
   figure.hidden = !figure.textContent;
 
-  const now = data?.now ?? Date.now();
   const message = problem || (data ? (waits.length ? '' : EMPTY) : 'Loading…');
   const rows = items.map(item => (item.type === 'wait' ? waitRow(item, now) : item.type === 'down' ? downRow(item, now) : null)).filter(Boolean);
   const note = data?.truncated ? 'Only the latest 500 entries are listed; the figure is for all of them.' : '';
   const body = el('div', '', message ? el('p', 'rc-none', message) : null, rows.length ? el('ol', '', ...rows) : null);
-  const total = waits.length ? `Counted: ${CCDash.brief(counted)}` : '';
+  const total = waits.length ? `Counted: ${written(counted)}` : '';
 
   const key = body.innerHTML + '\n' + total + note;
   if (key === drawn) return;   // nothing changed: the reader's place stays as it is

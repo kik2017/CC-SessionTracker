@@ -2,6 +2,8 @@
 // the canvas edge, the top strip, the callout on the focused agent and the reactions to what happens.
 // Only the centrepiece glows: this file uses hairlines, flat fills and text, and its full-size layer
 // stands still except while it reacts. Decoration never carries a number or a word.
+// Nothing here moves by itself (SCHEMA.md 9.12): a reaction marks a real moment, uptime is a real clock,
+// and the two marks that could move while nothing works are still unless the constants below say so.
 'use strict';
 (() => {
 
@@ -15,17 +17,21 @@ const BOXED = ['logMain', 'logSnap', 'toolMix', 'roster', 'fleet', 'depth', 'thr
 const LIVE = { logMain: T.iris, roster: T.ice };
 const MIX = [T.ice, T.steel, T.silver, T.borderHi, T.text3];   // model mix
 const REACTION = 0.5;   // seconds a reaction lasts: the host's settle window is a little longer
+// While no node is working:
+const IDLE_DOT_BREATH = 0;      // how far the dot before the source label fades and returns, 0 to 1: 0 is steady
+const IDLE_BRACKET_BREATH = 0;  // how much the waiting brackets breathe, against 1 while something works: 0 is still
 
 const clamp = (v, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, v));
 const easeOut = p => 1 - (1 - p) ** 3;
 const size = (u, n) => Math.max(9, n * u);   // type never goes under 9px
 const tint = (hex, a) => T.alpha(hex, Math.round(a * 100) / 100);   // rounded, so the colour cache stays small
 
+// Rounded down, always: a figure may be too low but never too high.
 function compact(n) {
-  if (n < 1000) return String(n);
-  const [name, one] = n < 999500 ? ['K', 1e3] : n < 999.5e6 ? ['M', 1e6] : ['B', 1e9];
-  const v = n / one;
-  return (v < 100 ? v.toFixed(1).replace(/\.0$/, '') : String(Math.round(v))) + name;
+  if (n < 1000) return String(Math.floor(n));
+  const [name, one] = n < 1e6 ? ['K', 1e3] : n < 1e9 ? ['M', 1e6] : ['B', 1e9];
+  const v = Math.floor(n * 10 / one) / 10;
+  return (v < 100 ? v.toFixed(1).replace(/\.0$/, '') : String(Math.floor(v))) + name;
 }
 function duration(seconds) {
   const s = Math.max(0, Math.floor(seconds));
@@ -40,6 +46,12 @@ function fitted(ctx, text, max) {
   while (text.length > 1 && ctx.measureText(text + '…').width > max) text = text.slice(0, -1);
   return text + '…';
 }
+// What the tree is doing (9.7); worked out from the totals until the host says.
+const stateOf = hud => hud.state ?? (hud.totals.waiting ? 'waiting' : hud.totals.working ? 'working' : 'idle');
+// Ambient motion is allowed only while at least one node is working, in a wait too; never once a replay has
+// ended.
+const moving = hud => { const state = stateOf(hud); return !hud.finale && (state === 'working' || (state === 'waiting' && hud.totals.working > 0)); };
+
 function line(ctx, points, color, width) {
   ctx.strokeStyle = color;
   ctx.lineWidth = width;
@@ -290,7 +302,7 @@ const frame = {
   fps: 30,
   stamp(hud) {
     const m = hud.moments;
-    return `${hud.frame} ${hud.mode} ${hud.power} ${hud.finale} ${hud.reducedMotion} ${layout(hud)} ${m.spawnBurst} ${m.failure} ${m.waiting} ${m.finale}`;
+    return `${stateOf(hud)} ${hud.frame} ${hud.mode} ${hud.power} ${hud.finale} ${hud.reducedMotion} ${layout(hud)} ${m.spawnBurst} ${m.failure} ${m.waiting} ${m.finale}`;
   },
   draw(ctx, hud, whole) {
     const stage = hud.rects.stage;
@@ -322,30 +334,57 @@ function words(ctx, pieces, x, y, max, align) {
     set(p, k);
     at += (p.gap || 0) * k;
     p.x = at;
+    ctx.globalAlpha = p.alpha ?? 1;
     if (p.mark) T.mark(ctx, p.mark, at + p.size * 0.36 * k, y - p.size * 0.32 * k, p.size * 0.72 * k);
     else {
       ctx.fillStyle = p.color;
       ctx.fillText(p.text, at, y);
     }
+    ctx.globalAlpha = 1;
     at += wide(p, k);
   }
   ctx.letterSpacing = '0px';
   return at;   // where the line ends; each piece's `x` says where it began
 }
 
-// LIVE / REPLAY. The portrait header is one line: mode, speed and uptime.
-function mark(ctx, hud, x, y, max, oneLine) {
+// Where the picture comes from (9.9): the host's words when it gives them.
+function sourceWords(hud) {
+  if (typeof hud.source === 'string' && hud.source) return hud.source;
+  if (stateOf(hud) === 'offline') return 'DISCONNECTED';
+  if (hud.mode === 'live') return 'LIVE';
+  if (hud.finale) return 'REPLAY ENDED';
+  return 'REPLAY' + (hud.rate >= 0.1 ? ` ×${hud.rate >= 9.95 ? Math.round(hud.rate) : hud.rate.toFixed(1).replace(/\.0$/, '')}` : '');
+}
+// The dot says what a live tree is doing, in the status colours; grey when the server is lost.
+function dotColor(hud) {
+  if (hud.mode !== 'live') return T.silver;
+  const state = stateOf(hud);
+  return state === 'offline' ? T.text3 : T.status[state] ?? T.status.idle;
+}
+const dotBreathes = hud => IDLE_DOT_BREATH > 0 && !moving(hud) && stateOf(hud) !== 'offline' && !hud.reducedMotion;
+const dotAlpha = hud => (dotBreathes(hud) ? 1 - IDLE_DOT_BREATH * (0.5 - 0.5 * Math.cos(hud.time * TAU / 3)) : 1);
+
+// The source label, first on the top line, and after it what there is room for: the portrait header is one
+// line, so uptime goes there. The label is drawn on its own and never shrunk, and is at least 14px on a
+// canvas 1080px wide. `canvas` is the canvas's width.
+function mark(ctx, hud, x, y, max, canvas, oneLine) {
   const { u } = hud;
   const live = hud.mode === 'live';
-  const rate = hud.rate >= 0.1 ? ` ×${hud.rate >= 9.95 ? Math.round(hud.rate) : hud.rate.toFixed(1).replace(/\.0$/, '')}` : '';
-  const text = live ? 'LIVE' : hud.finale ? 'REPLAY COMPLETE' : 'REPLAY' + rate;
-  const big = size(u, 22);
-  const pieces = [
-    { text: '●', size: big, color: live ? T.status.working : T.silver },
-    { text: oneLine ? text : text + ' · AI CODING SESSION', size: big, weight: 600, space: 2 * u, gap: 9 * u, color: live ? T.text : T.silver },
-  ];
-  if (oneLine) pieces.push({ text: '· ' + duration(hud.uptime), size: big, gap: 12 * u, color: T.silver });
-  words(ctx, pieces, x, y, max, 0);
+  const big = size(u, 22), label = Math.max(big, 14 * canvas / 1080);
+  const end = words(ctx, [
+    { text: '●', size: label, color: dotColor(hud), alpha: dotAlpha(hud) },
+    // unspaced on the portrait line, so that the longest label still leaves room for the uptime
+    { text: sourceWords(hud), size: label, weight: 600, space: oneLine ? 0 : 2 * u, gap: 9 * u, color: live ? T.text : T.silver },
+  ], x, y, max, 0);
+  const rest = oneLine ? { text: '· ' + duration(hud.uptime), size: big, gap: 12 * u, color: T.silver }
+    : { text: '· AI CODING SESSION', size: big, weight: 600, space: 2 * u, gap: 10 * u, color: live ? T.text : T.silver };
+  // left out rather than set in type too small to read
+  ctx.font = `${rest.weight || 400} ${rest.size}px ${MONO}`;
+  ctx.letterSpacing = `${rest.space || 0}px`;
+  const need = ctx.measureText(rest.text).width + rest.gap;
+  ctx.letterSpacing = '0px';
+  const room = x + max - end;
+  if (room >= need * 0.7) words(ctx, [rest], end, y, room, 0);
 }
 
 function uptime(ctx, hud, x, y, max) {
@@ -446,24 +485,25 @@ const top = {
   tokensAt: null,   // where the token counter stands, for the host
   stamp(hud) {
     const t = hud.totals;
-    return `${hud.frame} ${hud.mode} ${hud.power} ${hud.finale} ${hud.rate} ${hud.agents.length > 0} ` +
+    return `${stateOf(hud)} ${hud.source} ${hud.frame} ${hud.mode} ${hud.power} ${hud.finale} ${hud.rate} ${hud.agents.length > 0} ` +
       `${t.agents} ${t.working} ${compact(t.tokens)} ${hud.apps?.map(a => a.app + a.nodes).join()} ${t.apps?.map(a => a.app + compact(a.tokens)).join()} ${hud.models.map(m => m.name + m.count).join()}`;
   },
-  tick: hud => duration(hud.uptime),
+  tick: hud => duration(hud.uptime) + (dotBreathes(hud) ? ` ${Math.floor(hud.time * 10)}` : ''),
   draw(ctx, hud, r) {
     const { u } = hud;
     if (!hud.agents.length) { top.tokensAt = null; return; }
     const pad = 10 * u, split = !!hud.totals.apps;
+    const canvas = r.w + 2 * r.x;   // the strip runs the full width, a gutter in from each edge
     if (hud.frame === 'wide' && r.w / r.h >= 11) {   // everything on one row
       const side = Math.min(460 * u, r.w * 0.26);
-      mark(ctx, hud, r.x + pad, r.y + r.h * (hud.apps ? 0.31 : 0.4), side);
+      mark(ctx, hud, r.x + pad, r.y + r.h * (hud.apps ? 0.31 : 0.4), side, canvas);
       uptime(ctx, hud, r.x + pad, r.y + r.h * (hud.apps ? 0.59 : 0.72), side);
       toolKey(ctx, hud, r.x + pad, r.y + r.h * 0.9, side, Math.max(11, 20 * u));
       modelMix(ctx, hud, r.x + r.w - pad - side, r.y, side, [r.h * 0.26, r.h * 0.37, r.h * 0.72], 16, true);
       headline(ctx, hud, r.x + r.w / 2, r.y + r.h * (split ? 0.63 : 0.7), r.w - 2 * side - 60 * u, Math.max(18, 68 * u), r.y + r.h * 0.92, 18);
     } else {   // narrow or portrait: the headline gets its own row
       const mix = r.w * 0.42;
-      mark(ctx, hud, r.x + pad, r.y + r.h * (hud.apps ? 0.19 : 0.22), r.w - mix - 3 * pad, true);
+      mark(ctx, hud, r.x + pad, r.y + r.h * (hud.apps ? 0.19 : 0.22), r.w - mix - 3 * pad, canvas, true);
       toolKey(ctx, hud, r.x + pad, r.y + r.h * 0.385, r.w - mix - 3 * pad, Math.max(10, 17 * u));
       modelMix(ctx, hud, r.x + r.w - mix - pad, r.y, mix, [r.h * 0.13, r.h * 0.18, r.h * 0.36], 13, false);
       headline(ctx, hud, r.x + r.w / 2, r.y + r.h * (split ? 0.79 : hud.apps ? 0.9 : 0.88), r.w - 2 * pad, Math.max(18, (split ? (hud.apps ? 46 : 54) : hud.apps ? 56 : 62) * u), r.y + r.h * 0.97, 17);
@@ -475,10 +515,14 @@ const top = {
 
 let placed = null;   // where the card was put for the current focus: it stays there
 
-// amber double brackets around an agent that is waiting for the viewer; they breathe in Full power
+// amber double brackets around an agent that is waiting for the viewer; they breathe in Full power while
+// something else is still working
 function waitingBrackets(ctx, hud, at, rim) {
   const { u } = hud;
-  const breath = hud.reducedMotion || hud.power === 'lite' ? 0.5 : 0.5 + 0.5 * Math.sin(hud.time * 2.2);
+  // offline the host's clock has stopped, so the breath stands wherever it was
+  const deep = hud.reducedMotion || hud.power === 'lite' || hud.finale ? 0   // a replay's end is at rest
+    : moving(hud) || stateOf(hud) === 'offline' ? 1 : IDLE_BRACKET_BREATH;
+  const breath = 0.5 + 0.5 * deep * Math.sin(hud.time * 2.2);
   for (const [half, alpha] of [[Math.max(17 * u, rim + 1) + 3 * u * breath, 1], [Math.max(28 * u, rim + 1 + 9 * u) + 5 * u * breath, 0.55]]) {
     const h = Math.max(7, half), lip = h * 0.45;
     for (const side of [-1, 1]) {
@@ -629,7 +673,7 @@ function callout(ctx, hud) {
         if (covered(hud, agent, other.x, other.y, width, height) < hides) Object.assign(placed, other);
       }
     }
-    const k = hud.reducedMotion ? 1 : 1 - Math.exp(-hud.dt / 0.08);
+    const k = stateOf(hud) === 'offline' ? 0 : hud.reducedMotion ? 1 : 1 - Math.exp(-hud.dt / 0.08);
     for (const axis of ['x', 'y']) placed.now[axis] = Math.abs(placed[axis] - placed.now[axis]) < 1 ? placed[axis] : placed.now[axis] + (placed[axis] - placed.now[axis]) * k;
     if (near(placed.now.x, placed.now.y)) placed.now = { x: placed.x, y: placed.y };
     ({ right } = placed);

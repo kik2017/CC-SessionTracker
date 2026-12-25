@@ -499,6 +499,55 @@ test('a wait ends with its node, however that happens, and never before it began
   assert.ok(w.state.gone.get(`s:${thread}`).name, 'its name is kept for the receipt');
 });
 
+test('a wait closed by the tool\'s own report ends where the tool began, and the tree goes by the event', () => {
+  const w = world();
+  begin(w);
+  const input = { command: 'npm run build' };
+  const ask = at => w.hook(at, 'PermissionRequest', { tool_name: 'Bash', tool_input: input });
+  const report = (at, ev, more) => w.hook(at, ev, { ...tool('Bash', 'b', input), ...more });
+  const span = () => [w.state.waits.at(-1).from, w.state.waits.at(-1).to];
+  const node = () => w.node(`s:${SID}`);
+
+  // a prompt open for 20 s, then a command of ten minutes: the wait is the 20 s
+  ask(10);
+  w.tick(600);
+  assert.deepEqual([node().status, w.state.openWaits.size], ['waiting', 1], 'nothing has said it was answered');
+  report(630, 'PostToolUse', { duration_ms: 600_000 });
+  assert.deepEqual(span(), [ms(10), ms(30)]);
+  assert.deepEqual(w.state.waits.at(-1).end, { ev: 'PostToolUse', tool: 'Bash', text: 'Bash: npm run build' });
+  assert.deepEqual([node().status, node().lastEventAt], ['working', ms(630)]);
+
+  ask(700);
+  report(720, 'PostToolUseFailure', { duration_ms: 5_000, error: 'exit code 1' });
+  assert.deepEqual(span(), [ms(700), ms(715)]);
+
+  // a run longer than the whole stay: nothing was waited, and the wait is still there
+  ask(800);
+  report(810, 'PostToolUse', { duration_ms: 60_000 });
+  assert.deepEqual(span(), [ms(800), ms(800)]);
+  assert.equal(w.state.waits.length, 3);
+
+  // nothing to take off
+  for (const [at, more] of [[900, {}], [1000, { duration_ms: 0 }], [1100, { duration_ms: -5 }]]) {
+    ask(at);
+    report(at + 40, 'PostToolUse', more);
+    assert.deepEqual(span(), [ms(at), ms(at + 40)], JSON.stringify(more));
+  }
+  // only a PostToolUse or a PostToolUseFailure says how long the tool ran
+  ask(1200);
+  report(1240, 'PermissionDenied', { duration_ms: 30_000 });
+  assert.deepEqual(span(), [ms(1200), ms(1240)]);
+
+  // the same for a record read from a Codex file, by the record's own time
+  const thread = '019a0000-0000-7000-8000-000000000001';
+  w.push(normalize({ _app: 'codex', hook_event_name: 'PermissionRequest', session_id: thread, tool_name: 'Bash' }, ms(2000)));
+  w.push({
+    v: 1, ts: ms(2101), at: ms(2100), src: 'codex', app: 'codex', ev: 'PostToolUse', sid: thread,
+    tool: { name: 'Shell', id: 'c1', summary: 'make', ms: 50_000 },
+  });
+  assert.deepEqual(span(), [ms(2000), ms(2050)]);
+});
+
 test('replaying a log twice gives the same waits and downtimes', () => {
   const w = world();
   begin(w);
@@ -534,4 +583,93 @@ test('heard says which real events have arrived from each tool', () => {
   assert.deepEqual(w.state.heard.codex.hook, { first: ms(6), last: ms(7), count: 2 });
   assert.deepEqual(w.state.heard.codex.ask, { first: ms(7), last: ms(7), count: 1 });
   assert.equal(w.state.heard.claude.hook.count, 2, 'a Codex hook is not Claude\'s');
+});
+
+// ---- ToolStart: the transcript says that an approved tool began to run (SCHEMA.md 9.2) ----
+
+const started = (w, at, id, node = `s:${SID}`) => w.push({
+  v: 1, ts: ms(at + 1), src: 'transcript', ev: 'ToolStart', node, tool: { id, name: 'Bash' }, at: ms(at),
+});
+const BUILD = { command: 'npm run build --token abc123' };
+// a call that needs a yes: PreToolUse names it, then the prompt
+const prompted = (w, at, id) => {
+  w.hook(at, 'PreToolUse', tool('Bash', id, BUILD));
+  w.hook(at, 'PermissionRequest', { tool_name: 'Bash', tool_input: BUILD });
+};
+
+test('ToolStart ends the wait of the node that waits about that tool call, and of no other', () => {
+  const w = world();
+  begin(w);
+  prompted(w, 2, 'b1');
+  const node = () => w.node(`s:${SID}`);
+  const seen = () => JSON.stringify([w.snap().nodes, w.state.waits, nodeDetail(w.state, `s:${SID}`).events]);
+  const before = seen();
+  started(w, 3, 'another');
+  started(w, 3, 'b1', 's:nobody');
+  assert.equal(seen(), before);
+  w.hook(5, 'ToolStart', {}); // a hook that borrows the name is not the server
+  assert.equal(node().status, 'waiting');
+  assert.deepEqual([w.state.waits.length, w.state.openWaits.size], [0, 1]);
+  started(w, 8, 'b1');
+  assert.deepEqual([node().status, node().waitingSince, node().detail, node().tool.id, node().lastEventAt], ['working', null, '', 'b1', ms(8)]);
+  assert.deepEqual(w.state.waits, [{
+    id: `s:${SID}`, app: 'claude', from: ms(2), to: ms(8), cut: false,
+    start: { ev: 'PermissionRequest', tool: 'Bash', text: 'Bash: npm run build --token [redacted]' },
+    end: { ev: 'ToolStart', tool: 'Bash', text: 'Bash began to run' },
+  }]);
+  assert.equal(nodeDetail(w.state, `s:${SID}`).events[0].text, 'Bash began to run');
+  const after = seen();
+  started(w, 9, 'b1'); // not waiting: nothing to do
+  assert.equal(seen(), after);
+  const again = createState();
+  for (const e of w.log) apply(again, e);
+  assert.deepEqual([again.waits, snapshot(again, ms(100))], [w.state.waits, w.snap()], 'replay gives the same');
+});
+
+test('a ToolStart for a subagent, one from before the wait, and one after a downtime', () => {
+  const w = world();
+  begin(w);
+  startSubagent(w, 1, 'a1', 'map');
+  w.hook(2, 'PreToolUse', { ...agent('a1'), ...tool('Bash', 's1', BUILD) });
+  w.hook(3, 'PermissionRequest', { ...agent('a1'), ...tool('Bash', undefined, BUILD) });
+  started(w, 9, 's1'); // the session has no such tool
+  assert.equal(w.node('a:a1').status, 'waiting');
+  started(w, 1, 's1', 'a:a1');
+  assert.deepEqual([w.node('a:a1').status, w.state.waits.at(-1).from, w.state.waits.at(-1).to], ['working', ms(3), ms(3)], 'never before its start');
+  prompted(w, 20, 'b1');
+  server(w, 100, 'ServerStart', { alive: ms(50) });
+  started(w, 110, 'b1');
+  assert.equal(w.node(`s:${SID}`).status, 'working', 'the light goes off even though the wait was cut');
+  assert.deepEqual([w.state.waits.length, w.state.waits.at(-1).to, w.state.waits.at(-1).cut], [2, ms(50), true]);
+});
+
+test('the tool\'s own report can move a ToolStart\'s wait back, never forward', () => {
+  const w = world();
+  begin(w);
+  // a prompt at t+10, the transcript's line at t+20, the report at t+120
+  const round = (t, id, more, between = () => {}) => {
+    prompted(w, t + 10, id);
+    started(w, t + 20, id);
+    const wait = w.state.waits.at(-1);
+    between();
+    w.hook(t + 120, 'PostToolUse', { ...tool('Bash', id, BUILD), ...more });
+    return [(wait.from - T0) / 1000 - t, (wait.to - T0) / 1000 - t];
+  };
+  assert.deepEqual(round(0, 'b1', { duration_ms: 105_000 }), [10, 15]);
+  assert.deepEqual(round(200, 'b2', { duration_ms: 20_000 }), [10, 20], 'a later moment does not replace the line\'s');
+  assert.deepEqual(round(400, 'b3', { duration_ms: 500_000 }), [10, 10], 'never before the wait began');
+  assert.deepEqual(round(600, 'b4', {}), [10, 20]);
+  assert.deepEqual(round(800, 'b5', { duration_ms: 0 }), [10, 20]);
+  // another tool's report leaves it alone
+  assert.deepEqual(round(1000, 'b6', { duration_ms: 110_000, tool_use_id: 'other' }), [10, 20]);
+  // and once the node has waited again, the earlier wait is not its latest
+  assert.deepEqual(round(1200, 'b7', { duration_ms: 115_000 }, () => {
+    w.hook(1230, 'PermissionRequest', { tool_name: 'Edit', tool_input: { file_path: 'a' } });
+    w.hook(1240, 'PermissionDenied', { tool_name: 'Edit', tool_input: { file_path: 'a' } });
+  }), [10, 20]);
+  // a failed call reports its run time too
+  prompted(w, 1410, 'b8');
+  started(w, 1420, 'b8');
+  w.hook(1520, 'PostToolUseFailure', { ...tool('Bash', 'b8', BUILD), duration_ms: 104_000, error: 'exit code 1' });
+  assert.equal(w.state.waits.at(-1).to, ms(1416));
 });

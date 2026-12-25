@@ -10,7 +10,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { codexTool, normalize } from '../lib/normalize.mjs';
-import { createAppLookup, createTokenScanner, transcriptPath } from '../lib/sources.mjs';
+import { createAppLookup, createStartWatcher, createTokenScanner, transcriptPath } from '../lib/sources.mjs';
 import { apply, claudeSurface, createState, nodeDetail, ownerNode, runList, runTree, snapshot } from '../lib/tree.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -514,6 +514,142 @@ test('the surface is read from Claude Code\'s session file and reported once', a
   assert.deepEqual((await lookedUp([{ ...row, entrypoint: { a: 1 } }, null, 7])).got, []);
 });
 
+// ---- the moment of approval, from the transcript (SCHEMA.md 9.2) ----
+
+// A made-up Claude Code folder with one session, and the watcher on it. Times are seconds after a minute ago.
+function watching({ outside = false } = {}) {
+  const claude = temp();
+  const project = path.join(outside ? temp() : claude, 'projects', 'made-up');
+  fs.mkdirSync(project, { recursive: true });
+  const tpath = path.join(project, `${CLAUDE}.jsonl`);
+  const state = createState();
+  const got = [];
+  const t0 = Date.now() - 60_000;
+  const emit = e => { got.push(e); apply(state, { v: 1, ts: Date.now(), ...e }); };
+  const watcher = createStartWatcher(state, emit, { env: { CLAUDE_CONFIG_DIR: claude } });
+  const hook = (s, ev, extra = {}) => apply(state, normalize({ hook_event_name: ev, session_id: CLAUDE, transcript_path: tpath, ...extra }, t0 + s * 1000));
+  return {
+    state, got, t0, tpath, project, hook, check: () => watcher.check(),
+    ask: (s, id, extra = {}) => {
+      hook(s, 'PreToolUse', { ...bash(id, 'rm -r build'), ...extra });
+      hook(s, 'PermissionRequest', { ...bash(id, 'rm -r build'), ...extra });
+    },
+    line: (s, id, more = {}) => `${JSON.stringify({
+      type: 'call-started', sessionId: CLAUDE, timestamp: new Date(t0 + s * 1000).toISOString(), toolUseId: id, name: 'Bash',
+      input: { command: 'PRIVATE-INPUT' }, cwd: 'PRIVATE-CWD', ...more,
+    })}\n`,
+    write: (text, file = tpath) => fs.appendFileSync(file, text),
+  };
+}
+
+test('a call-started line for the tool a node waits about becomes one ToolStart, with the id and the time only', async () => {
+  const w = watching();
+  w.write(w.line(0, 'earlier'));
+  await w.check(); // nothing waits
+  w.ask(1, 't1');
+  await w.check();
+  // the id in other records, another call's start, and a line that is not JSON
+  w.write(`${JSON.stringify({ type: 'assistant', toolUseId: 't1', timestamp: new Date(w.t0 + 2000).toISOString() })}\n`);
+  w.write(w.line(3, 't10') + 'call-started t1 {not json\n');
+  await w.check();
+  assert.deepEqual([w.got, w.state.nodes.get(`s:${CLAUDE}`).status], [[], 'waiting']);
+  w.write(w.line(5, 't1') + w.line(9, 't1'));
+  await w.check();
+  await w.check();
+  assert.deepEqual(w.got, [{ src: 'transcript', ev: 'ToolStart', node: `s:${CLAUDE}`, tool: { id: 't1', name: 'Bash' }, at: w.t0 + 5000 }]);
+  assert.ok(!('sid' in w.got[0]) && !('aid' in w.got[0]), '0.2.0 ignores it');
+  assert.equal(w.state.nodes.get(`s:${CLAUDE}`).status, 'working');
+  assert.doesNotMatch(JSON.stringify([w.got, w.state.waits, nodeDetail(w.state, `s:${CLAUDE}`)]), /PRIVATE/);
+  // the next prompt of the same session is watched in its turn
+  w.ask(10, 't2');
+  await w.check();
+  w.write(w.line(12, 't2'));
+  await w.check();
+  assert.deepEqual(w.got.map(e => [e.tool.id, e.at - w.t0]), [['t1', 5000], ['t2', 12_000]]);
+});
+
+test('only whole lines written since the wait began are taken, from the end of the file', async () => {
+  const w = watching();
+  const filler = size => `${JSON.stringify({ type: 'user', text: 'x'.repeat(size) })}\n`;
+  const ids = () => w.got.map(e => e.tool.id);
+  // a dialog that opened while its tool was already running: that start is no answer to it
+  w.write(w.line(5, 'mcp'));
+  w.ask(10, 'mcp');
+  await w.check();
+  assert.deepEqual(ids(), []);
+  w.hook(11, 'PostToolUse', bash('mcp', 'rm -r build'));
+  // half a line
+  w.ask(20, 'half');
+  const text = w.line(21, 'half');
+  w.write(text.slice(0, -20));
+  await w.check();
+  w.write(text.slice(-20, -1));
+  await w.check();
+  assert.deepEqual(ids(), [], 'not until the line is complete');
+  w.write('\n');
+  await w.check();
+  assert.deepEqual(ids(), ['half']);
+  // a long unrelated line after it
+  w.ask(30, 'near');
+  w.write(w.line(31, 'near') + filler(200_000));
+  await w.check();
+  assert.deepEqual(ids(), ['half', 'near']);
+  // one that pushes it out of the last 256 KB: not found, and a later line still is
+  w.ask(40, 'far');
+  w.write(w.line(41, 'far') + filler(300_000));
+  await w.check();
+  assert.deepEqual(ids(), ['half', 'near']);
+  w.write(w.line(42, 'far'));
+  await w.check();
+  assert.deepEqual(ids(), ['half', 'near', 'far']);
+  // a time that is none, and one that is still to come
+  w.ask(50, 'odd');
+  w.write(w.line(0, 'odd', { timestamp: 'soon' }) + w.line(0, 'odd', { timestamp: 7 }));
+  await w.check();
+  assert.equal(w.got.length, 3);
+  const asked = Date.now();
+  w.write(w.line(3600, 'odd'));
+  await w.check();
+  assert.ok(w.got.at(-1).at >= asked && w.got.at(-1).at <= Date.now(), 'never later than now');
+});
+
+test('a subagent\'s own transcript is read, and no file outside the folder, of Codex or after the wait', async () => {
+  const w = watching();
+  const kid = { agent_id: 'a1', agent_type: 'Explore' };
+  w.hook(1, 'UserPromptSubmit', { prompt: 'x' });
+  w.hook(1, 'SubagentStart', kid);
+  w.ask(2, 'k1', kid);
+  w.write(w.line(3, 'k1')); // in the session's file, where it is not looked for
+  await w.check();
+  assert.deepEqual(w.got, []);
+  const own = path.join(w.project, CLAUDE, 'subagents', 'agent-a1.jsonl');
+  fs.mkdirSync(path.dirname(own), { recursive: true });
+  w.write(w.line(4, 'k1'), own);
+  await w.check();
+  assert.deepEqual(w.got.map(e => [e.node, e.at - w.t0]), [['a:a1', 4000]]);
+
+  // answered or refused before the line was looked at
+  w.ask(10, 'gone');
+  w.write(w.line(11, 'gone'));
+  w.hook(12, 'PermissionDenied', bash('gone', 'rm -r build'));
+  await w.check();
+  assert.equal(w.got.length, 1);
+
+  const away = watching({ outside: true });
+  away.ask(1, 't1');
+  away.write(away.line(2, 't1'));
+  await away.check();
+  assert.deepEqual([away.got, away.state.nodes.get(`s:${CLAUDE}`).status], [[], 'waiting']);
+
+  const codex = watching();
+  apply(codex.state, normalize({ _app: 'codex', hook_event_name: 'PermissionRequest', session_id: X1, tool_name: 'Bash' }, codex.t0));
+  apply(codex.state, { v: 1, ts: codex.t0 + 1, src: 'codex', app: 'codex', ev: 'PreToolUse', sid: X1, ...shell('c1') });
+  Object.assign(codex.state.nodes.get(`s:${X1}`), { tpath: codex.tpath });
+  codex.write(codex.line(2, 'c1'));
+  await codex.check();
+  assert.deepEqual([codex.got, codex.state.nodes.get(`s:${X1}`).status], [[], 'waiting']);
+});
+
 // ---- Codex hooks -> log events ----
 
 test('a Codex hook becomes a Codex log event that names the thread, not the shared session', () => {
@@ -701,6 +837,33 @@ test('the heartbeat file lets the next start say when the last run ended', async
     assert.equal(next.errors(), '');
     await next.stop();
   }
+});
+
+test('the server turns the light off when the transcript shows that the approved tool began', async t => {
+  const claude = temp();
+  const tpath = path.join(claude, 'projects', 'made-up', 'mine.jsonl');
+  fs.mkdirSync(path.dirname(tpath), { recursive: true });
+  fs.writeFileSync(tpath, '');
+  const s = await serve(t, { env: { CLAUDE_CONFIG_DIR: claude } });
+  const call = { session_id: 'mine', transcript_path: tpath, tool_name: 'Bash', tool_input: { command: 'make all' } };
+  await s.post({ ...call, hook_event_name: 'PreToolUse', tool_use_id: 't1' });
+  await s.post({ ...call, hook_event_name: 'PermissionRequest' });
+  const status = async () => (await s.get('/api/state')).body.nodes[0].status;
+  await new Promise(resolve => setTimeout(resolve, 1200));
+  assert.equal(await status(), 'waiting');
+  const began = Date.now();
+  fs.appendFileSync(tpath, `${JSON.stringify({ type: 'call-started', timestamp: new Date(began).toISOString(), toolUseId: 't1', input: { command: 'PRIVATE' } })}\n`);
+  for (let i = 0; i < 40 && await status() === 'waiting'; i++) await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(await status(), 'working');
+  const { body: list } = await s.get('/api/waits');
+  const wait = list.items.find(i => i.type === 'wait');
+  assert.deepEqual([wait.to, wait.open, wait.end], [began, false, { ev: 'ToolStart', tool: 'Bash', text: 'Bash began to run' }]);
+  assert.equal((await s.get('/api/stats')).body.today.wait.open, false);
+  assert.equal((await s.get('/api/node?id=s:mine')).body.events[0].text, 'Bash began to run');
+  await new Promise(resolve => setTimeout(resolve, 1200));
+  assert.equal(s.events().filter(e => e.ev === 'ToolStart').length, 1);
+  assert.doesNotMatch(s.log(), /PRIVATE/);
+  assert.equal(s.errors(), '');
 });
 
 // The clock of the server alone is moved two minutes on, as after a sleep, a moment after it starts.

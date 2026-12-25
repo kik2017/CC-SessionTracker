@@ -1,5 +1,6 @@
 // The instruments of Jarvis mode (SCHEMA.md sections 5 and 6). Every figure drawn here comes from
-// `hud`; the rest (grids, ticks, rings) is decoration and carries no number.
+// `hud`; the rest (grids, ticks, rings) is decoration and carries no number. Nothing moves without data
+// (9.12); clocks are data and count on. What holds still while nothing works is set by the constants below.
 'use strict';
 (() => {
 
@@ -7,7 +8,9 @@ const T = window.ShowTheme;
 const MONO = 'Consolas, ui-monospace, monospace';
 const SANS = 'system-ui, "Segoe UI", sans-serif';
 const STATUSES = ['working', 'waiting', 'idle', 'done', 'failed'];
-const PAGE_SECONDS = 4;
+// While no node is working:
+const RATES_HOLD_AT_IDLE = true;    // the two rate charts hold the last 60s of work; false lets them scroll on
+const ROSTER_IDLE_TURN_SECONDS = 0; // above 0, agents there is no row for take turns this often; 0: rows stay
 // Seconds. Easing and flashes are over inside the 0.6 s the host keeps repainting after a stamp change.
 const SETTLE = 0.4, FLASH = 0.45;
 
@@ -30,6 +33,13 @@ const statusColor = status => T.status[status] ?? T.status.idle;
 // how far along the shown span `now` is
 const played = hud => clamp(hud.progress ?? (hud.span.end > hud.span.start ? (hud.now - hud.span.start) / (hud.span.end - hud.span.start) : 1));
 
+/* ---------- what may move ---------- */
+
+// What the tree is doing (9.7); worked out from the totals until the host says.
+const stateOf = hud => hud.state ?? (hud.totals.waiting ? 'waiting' : hud.totals.working ? 'working' : 'idle');
+// Something is working: in a wait too, as long as another node still is.
+const moving = hud => { const state = stateOf(hud); return !hud.finale && (state === 'working' || (state === 'waiting' && hud.totals.working > 0)); };
+
 // Eases towards `to` and is exactly there SETTLE seconds after `to` last changed. It goes by the
 // clock, not by the step, so it behaves the same at any repaint rate. `s` is an empty object at first.
 function tween(s, to, hud) {
@@ -48,18 +58,20 @@ function tween(s, to, hud) {
 
 /* Stamps and ticks: what each panel shows, as something cheap to compare. A stamp holds data, whose
    change may ease or flash; a tick holds what only the passing of time changes, for one repaint. */
-const common = hud => `${hud.frame}|${hud.mode}|${hud.power}|${hud.finale}|${hud.reducedMotion}`;
+const common = hud => `${stateOf(hud)}|${moving(hud)}|${hud.frame}|${hud.mode}|${hud.power}|${hud.finale}|${hud.reducedMotion}`;
 const hash = values => values.reduce((h, v) => (Math.imul(h, 31) + Math.round(v * 1000)) | 0, values.length);
 const step = v => Math.round(v * 300);   // a position along an axis, as finely as it can be seen
 
+// Rounded down, always: a figure may be too low but never too high.
 function compact(n) {
-  if (n < 1000) return String(Math.round(n));
-  const [unit, size] = n < 999950 ? ['k', 1e3] : n < 999.95e6 ? ['M', 1e6] : ['B', 1e9];
-  return (n / size).toFixed(1) + unit;
+  if (n < 1000) return String(Math.floor(n));
+  const [unit, size] = n < 1e6 ? ['k', 1e3] : n < 1e9 ? ['M', 1e6] : ['B', 1e9];
+  return (Math.floor(n * 10 / size) / 10).toFixed(1) + unit;
 }
 
 // events a second of a long run can be far below one
-const perSecond = v => (Number.isInteger(v) || v >= 10 ? String(Math.round(v)) : v.toFixed(v < 0.01 ? 3 : v < 1 ? 2 : 1));
+const down = (v, digits) => (Math.floor(v * 10 ** digits + 1e-9) / 10 ** digits).toFixed(digits);
+const perSecond = v => (Number.isInteger(v) || v >= 10 ? String(Math.floor(v)) : down(v, v < 0.01 ? 3 : v < 1 ? 2 : 1));
 
 function clockText(seconds) {
   const s = Math.max(0, Math.floor(seconds)), two = v => String(v).padStart(2, '0');
@@ -120,8 +132,8 @@ function fade(ctx, x0, y0, x1, y1, color, from, to) {
 
 // The panel's label at the left and its figures at the right, each a [figure, word] pair. Words go
 // before figures do; a box too narrow for the label keeps only its picture. `band`: the heading
-// stands on the frame file's header band, clear of its rail.
-function header(ctx, hud, r, label, figures = [], { color = T.text, heading = T.text2, units = 34, band = false } = {}) {
+// stands on the frame file's header band, clear of its rail. `whole`: with the words or not at all.
+function header(ctx, hud, r, label, figures = [], { color = T.text, heading = T.text2, units = 34, band = false, whole = false } = {}) {
   let size = px(hud, 22), spacing = 2 * Math.min(1, hud.u);
   const height = band ? Math.round(size * 1.5) : 0;
   const inset = band ? Math.max(6, 10 * hud.u) : 0;
@@ -153,6 +165,7 @@ function header(ctx, hud, r, label, figures = [], { color = T.text, heading = T.
   };
   if (length() > room) { big = size; if (count > 1) count = 1; }
   if (length() > room) words = false;
+  if (whole && !words) count = 0;   // a peak without its word would read as the value now
   if (!count || length() > room) return { baseline, size, bottom: r.y + (height || size * 1.3) };
 
   let x = x0 + width;
@@ -190,10 +203,34 @@ function readSeries(hud, data) {
 }
 const seriesStamp = (hud, data) => `${hash(data)}|${data.length}|${hud.seriesMode === 'span' ? step(played(hud)) : ''}`;
 
+// Live with nothing working, a rate chart holds still (a replay's series only move as it plays).
+const resting = hud => RATES_HOLD_AT_IDLE && hud.mode === 'live' && !moving(hud);
+// a held chart changes only with the record
+const heldStamp = hud => `held|${hud.history?.length}|${hud.history?.[hud.history.length - 1]?.seq}`;
+
+// The two series as they stood when work was last recorded: the host's sums, over the 60 seconds that end
+// at the newest record of work (a change of status alone is not work).
+function lastMinute(hud) {
+  const events = new Array(60).fill(0), tokens = new Array(60).fill(0);
+  const history = hud.history ?? [];
+  let end = null;
+  for (let i = history.length - 1; i >= 0 && end === null; i--) if (history[i].type !== 'STATUS') end = history[i].clock;
+  if (end === null) return { events, tokens };
+  for (let i = history.length - 1; i >= 0; i--) {
+    const record = history[i], ago = Math.floor((end - record.clock) / 1000);
+    if (ago >= 120) break;
+    if (ago < 0) continue;
+    if (ago < 60) events[59 - ago]++;
+    // a second's figure is the tokens of the minute up to it
+    if (record.type === 'TOKENS') for (let s = Math.max(0, 59 - ago); s <= Math.min(59, 118 - ago); s++) tokens[s] += record.amount;
+  }
+  return { events, tokens };
+}
+
 // The header of a hero instrument: a big value in its colour and a rule under it fading to the right.
 // Returns the top of the chart.
-function hero(ctx, hud, r, label, figures, color, caption) {
-  const head = header(ctx, hud, r, label, figures, { color, heading: T.text, units: 56 });
+function hero(ctx, hud, r, label, figures, color, caption, whole) {
+  const head = header(ctx, hud, r, label, figures, { color, heading: T.text, units: 56, whole });
   if (caption) note(ctx, hud, r, head, caption);
   const y = Math.round(head.bottom), thick = Math.max(1, 2 * hud.u);
   box(ctx, r.x, y, r.w, thick, fade(ctx, r.x, y, r.x + r.w, y, color, 1, 0));
@@ -212,17 +249,19 @@ function playhead(ctx, hud, x, top, bottom, color = T.silver) {
 }
 
 function throughput() {
-  let scale = {}, shown = {};
+  let scale = {};
   return {
-    reset() { scale = {}; shown = {}; },
-    stamp: hud => seriesStamp(hud, hud.series.tokensPerMin),
+    reset() { scale = {}; },
+    stamp: hud => (resting(hud) ? heldStamp(hud) : seriesStamp(hud, hud.series.tokensPerMin)),
     draw(ctx, hud, r) {
-      const data = hud.series.tokensPerMin, s = readSeries(hud, data);
+      const rest = resting(hud);
+      const data = rest ? lastMinute(hud).tokens : hud.series.tokensPerMin, s = readSeries(hud, data);
       // a run with no token flow on record has nothing to state
-      const known = hud.mode === 'live' || s.peak > 0;
-      const value = tween(shown, s.now, hud);
-      const top = hero(ctx, hud, r, 'TOKENS / MIN', known ? [[compact(value)]] : [], T.copper,
-        known && s.peak ? `PEAK ${compact(s.peak)} · ${s.whole ? 'WHOLE RUN' : 'LAST 60s'}` : '');
+      const known = s.peak > 0 || (hud.mode === 'live' && !rest);
+      // the sample itself, never a figure on the way to it; held, the peak of the picture, and said so
+      const figures = !known ? [] : rest ? [[compact(s.peak), 'PEAK']] : [[compact(s.now)]];
+      const top = hero(ctx, hud, r, 'TOKENS / MIN', figures, T.copper,
+        !s.peak ? '' : rest ? 'LAST 60s OF WORK' : `PEAK ${compact(s.peak)} · ${s.whole ? 'WHOLE RUN' : 'LAST 60s'}`, rest);
 
       const bottom = r.y + r.h - 1, high = bottom - top;
       if (high < 8) return;
@@ -258,7 +297,7 @@ function throughput() {
         ctx.restore();
       }
       if (s.whole) return playhead(ctx, hud, headX, top, bottom);
-      if (!known) return;
+      if (!known || rest) return;   // the dot marks now
       const dot = Math.max(3, 6 * hud.u);
       box(ctx, right - dot, yAt(s.now) - dot / 2, dot, dot, T.text);
     },
@@ -269,16 +308,19 @@ function activity() {
   let scale = {}, newest = {}, last;
   return {
     reset() { scale = {}; newest = {}; last = undefined; },
-    stamp: hud => seriesStamp(hud, hud.series.eventsPerSec),
+    stamp: hud => (resting(hud) ? heldStamp(hud) : seriesStamp(hud, hud.series.eventsPerSec)),
     draw(ctx, hud, r) {
-      const data = hud.series.eventsPerSec, s = readSeries(hud, data);
+      const rest = resting(hud);
+      const data = rest ? lastMinute(hud).events : hud.series.eventsPerSec, s = readSeries(hud, data);
       // a bar that has just arrived grows from the floor
       const key = hash(data);
-      if (last !== undefined && key !== last && !s.whole) newest = { from: 0, to: s.now, since: hud.time };
-      last = key;
-      const head = tween(newest, s.now, hud);
-      const top = hero(ctx, hud, r, 'EVENTS / SEC', [[perSecond(s.now)]], T.iris,
-        s.peak ? `PEAK ${perSecond(s.peak)} · ${s.whole ? 'WHOLE RUN' : 'LAST 60s'}` : '');
+      if (rest) newest = {};
+      else if (last !== undefined && key !== last && !s.whole) newest = { from: 0, to: s.now, since: hud.time };
+      last = rest ? undefined : key;
+      const head = rest ? s.now : tween(newest, s.now, hud);
+      const figures = !rest ? [[perSecond(s.now)]] : s.peak ? [[perSecond(s.peak), 'PEAK']] : [];
+      const top = hero(ctx, hud, r, 'EVENTS / SEC', figures, T.iris,
+        !s.peak ? '' : rest ? 'LAST 60s OF WORK' : `PEAK ${perSecond(s.peak)} · ${s.whole ? 'WHOLE RUN' : 'LAST 60s'}`, rest);
 
       const bottom = r.y + r.h - 3, high = bottom - top;
       if (high < 8) return;
@@ -492,30 +534,27 @@ function swatch(ctx, a, x, y, size) {
 }
 
 function roster() {
-  let seen = new WeakMap(), primed = false, pageFrom, pages = 1, chosen = new Uint8Array(64);
-  const pageAt = time => (pages > 1 ? Math.floor((time - pageFrom) / PAGE_SECONDS) % pages : 0);
+  let seen = new WeakMap(), primed = false, chosen = new Uint8Array(64), listed = new WeakSet();
+  // which turn the spare rows are on: the first, unless turns are switched on and nothing works
+  const turnOf = hud => (ROSTER_IDLE_TURN_SECONDS > 0 && !moving(hud) ? Math.floor(hud.time / ROSTER_IDLE_TURN_SECONDS) : 0);
 
-  // CORE, the waiting and the failed always stay; the others take turns in the rows left over
-  function choose(agents, slots, time, pinned) {
-    const n = agents.length;
-    if (chosen.length < n) chosen = new Uint8Array(n * 2);
+  // CORE, a pinned one, the waiting and the failed come first, then those at work, then the rest. Among equals
+  // a row already listed keeps its place, so the table changes only when an agent's state does.
+  function choose(agents, slots, pinned, turn) {
+    if (chosen.length < agents.length) chosen = new Uint8Array(agents.length * 2);
     chosen.fill(0);
-    let used = 0;
-    const take = i => { if (used < slots && !chosen[i]) { chosen[i] = 1; used++; } };
-    if (n) take(0);
-    if (pinned) take(agents.indexOf(pinned));
-    for (let i = 1; i < n; i++) if (agents[i].status === 'waiting') take(i);
-    for (let i = 1; i < n; i++) if (agents[i].status === 'failed') take(i);
-    const free = slots - used, others = n - used;
-    const paged = others > free;
-    pages = paged && free ? Math.ceil(others / free) : 1;
-    // the last page reaches back rather than leave the table half empty
-    const first = paged ? Math.min(pageAt(time) * free, others - free) : 0;
-    for (let i = 0, other = 0; i < n; i++) {
-      if (chosen[i]) continue;
-      if (other >= first && other < first + free) chosen[i] = 1;
-      other++;
-    }
+    const rank = i => {
+      const a = agents[i];
+      return i === 0 ? 0 : a === pinned ? 1 : a.status === 'waiting' ? 2 : a.status === 'failed' ? 3 : a.status === 'working' ? 4 : 5;
+    };
+    const order = agents.map((a, i) => i)
+      .sort((i, j) => rank(i) - rank(j) || listed.has(agents[j]) - listed.has(agents[i]) || i - j);
+    const kept = Math.max(0, Math.min(slots, order.filter(i => rank(i) < 4).length));
+    const others = order.slice(kept), free = Math.max(0, slots - kept);
+    if (turn) others.sort((i, j) => i - j);
+    for (const i of order.slice(0, kept)) chosen[i] = 1;
+    for (let k = 0; k < Math.min(free, others.length); k++) chosen[others[(turn * free + k) % others.length]] = 1;
+    listed = new WeakSet(agents.filter((a, i) => chosen[i]));
   }
 
   // when each cell of an agent's row last changed
@@ -656,14 +695,13 @@ function roster() {
   }
 
   return {
-    reset() { seen = new WeakMap(); primed = false; pageFrom = undefined; pages = 1; },
+    reset() { seen = new WeakMap(); primed = false; listed = new WeakSet(); },
     stamp: hud => hud.agents.map(a => `${a.tag},${a.status},${a.tool},${a.tokens},${a.model},${a.name},${a.kind},${a.app}`).join(';')
       + `|${hud.focus?.tag ?? ''}|${hud.pinned?.tag ?? ''}`,
-    // the runtimes and the silences, to the second, and the page being shown
-    tick: hud => `${pageFrom === undefined ? 0 : pageAt(hud.time)}|${hud.agents.map(a => `${Math.floor(a.elapsed)} ${a.quiet == null ? '' : agoText(a.quiet)}`).join()}`,
+    // the runtimes and the silences, to the second, and the turn
+    tick: hud => `${turnOf(hud)}|${hud.agents.map(a => `${Math.floor(a.elapsed)} ${a.quiet == null ? '' : agoText(a.quiet)}`).join()}`,
     draw(ctx, hud, r) {
       const agents = hud.agents, n = agents.length, u = hud.u;
-      pageFrom ??= hud.time;
       let flows = 0;
       for (const a of agents) if (a.kind === 'workflow') flows++;
       const workflows = hud.totals.workflows ?? flows, members = hud.totals.agents;
@@ -685,7 +723,7 @@ function roster() {
         tableH = Math.max(high - need - 8 * u, high * 0.55);
       }
       const slots = Math.min(n, Math.floor(tableH / rowH));
-      choose(agents, slots, hud.time, hud.pinned);
+      choose(agents, slots, hud.pinned, turnOf(hud));
       table(ctx, hud, left, top, tableW, size, rowH);
       primed = true;
 
