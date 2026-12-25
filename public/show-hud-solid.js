@@ -1,6 +1,7 @@
 // The three 3D charts of Jarvis mode (SCHEMA.md section 5, "3D panels"), on the same 2D canvas as the
 // rest. Every height, position and figure comes from `hud`; grids, frames and ticks are decoration
 // and carry no number. The only words drawn are tags, tool names and the fixed labels.
+// A camera drifts only while something is working (SCHEMA.md 9.12; IDLE_DRIFT below).
 // Colours come from show-theme.js (SCHEMA.md section 6).
 'use strict';
 (() => {
@@ -10,6 +11,8 @@ const SANS = 'system-ui, "Segoe UI", sans-serif';
 const T = window.ShowTheme;
 const DEG = Math.PI / 180;
 const NONE = [];
+// The cameras' pace while no node is working, against 1 while something is: 0 holds the three-quarter view.
+const IDLE_DRIFT = 0;
 
 /* ---------- helpers, the same as the other instruments use ---------- */
 
@@ -21,21 +24,29 @@ const labelSize = (hud, room) => Math.max(smallest(hud), Math.min(px(hud, 16), r
 const mono = (size, weight = 400) => `${weight} ${size}px ${MONO}`;
 const sans = size => `700 ${size}px ${SANS}`;
 const clamp = (v, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, v));
-// how far to move towards a new value this frame: about 300 ms to settle
-const rate = hud => (hud.reducedMotion ? 1 : 1 - Math.exp(-hud.dt / 0.09));
+// What the tree is doing (9.7); worked out from the totals until the host says.
+const stateOf = hud => hud.state ?? (hud.totals.waiting ? 'waiting' : hud.totals.working ? 'working' : 'idle');
+// Something is working: in a wait too, as long as another node still is.
+const moving = hud => { const state = stateOf(hud); return !hud.finale && (state === 'working' || (state === 'waiting' && hud.totals.working > 0)); };
+const pace = hud => (moving(hud) ? 1 : IDLE_DRIFT);
+// how far to move towards a new value this frame: about 300 ms to settle. Offline, not at all.
+const rate = hud => (stateOf(hud) === 'offline' ? 0 : hud.reducedMotion ? 1 : 1 - Math.exp(-hud.dt / 0.09));
 const ease = (from, to, k) => (from === undefined || Math.abs(to - from) < 0.002 ? to : from + (to - from) * k);
 // short enough to be over before the host stops repainting a panel whose data has just changed
 const flash = (hud, at, seconds = 0.35) => clamp(1 - (hud.time - at) / seconds);
-// Lite power and reduced motion hold the camera still, and then only new data needs a repaint
+// Lite power and reduced motion fix the camera for good
 const still = hud => hud.power === 'lite' || !!hud.reducedMotion;
-const stampBase = hud => `${hud.power}|${hud.frame}|${hud.mode}|${!!hud.reducedMotion}`;
+// whether the camera is moving; when it is not, only new data needs a repaint
+const drifting = hud => !still(hud) && stateOf(hud) !== 'offline' && pace(hud) > 0;
+const stampBase = hud => `${stateOf(hud)}|${moving(hud)}|${hud.power}|${hud.frame}|${hud.mode}|${!!hud.reducedMotion}`;
 const plural = (n, word) => (n === 1 ? word : word + 'S');
 const played = hud => clamp(hud.progress ?? 1);
 
+// Rounded down, always: a figure may be too low but never too high.
 function compact(n) {
-  if (n < 1000) return String(Math.round(n));
-  const [unit, size] = n < 999950 ? ['k', 1e3] : n < 999.95e6 ? ['M', 1e6] : ['B', 1e9];
-  return (n / size).toFixed(1) + unit;
+  if (n < 1000) return String(Math.floor(n));
+  const [unit, size] = n < 1e6 ? ['k', 1e3] : n < 1e9 ? ['M', 1e6] : ['B', 1e9];
+  return (Math.floor(n * 10 / size) / 10).toFixed(1) + unit;
 }
 
 function clockText(seconds) {
@@ -127,6 +138,22 @@ function view(tilt, far) {
   return { ct: Math.cos(tilt), st: Math.sin(tilt), far, far0: far, c: 1, s: 0, k: 1, ox: 0, oy: 0, fx: 0, fy: 0, X: 1, Z: 1, key: '' };
 }
 function turn(v, yaw) { v.c = Math.cos(yaw); v.s = Math.sin(yaw); }
+
+// The camera's angle. It drifts from the three-quarter view `rest`, so nothing jumps when work begins, and
+// is back there when it stops. Offline it stays where it is. `drift(t)` is the angle t seconds in; `memory`
+// is the panel's own.
+function camera(memory, hud, rest, drift) {
+  if (still(hud)) return rest;
+  if (stateOf(hud) === 'offline') return memory.yaw ?? rest;
+  if (!pace(hud)) {
+    memory.t = 0;
+    memory.at = undefined;
+    return (memory.yaw = rest);
+  }
+  memory.t = (memory.t ?? 0) + Math.max(0, hud.time - (memory.at ?? hud.time)) * pace(hud);
+  memory.at = hud.time;
+  return (memory.yaw = drift(memory.t));
+}
 
 function project(v, x, y, z, out) {
   const x1 = x * v.c + z * v.s, z1 = z * v.c - x * v.s;
@@ -276,7 +303,7 @@ function terrain() {
   const SHAPE = { y0: 0, y1: H, z: Z, lo: 1, hi: 8, ref: 2.3 };
   const v = view(28 * DEG, 5);
   let byTag = new Map(), rows = [], peak = 0, scale = 0;
-  let list = null, last = null, fullAt = -Infinity, from = -1, countedAxis = -1, fresh = true;
+  let list = null, last = null, fullAt = -Infinity, from = -1, countedAxis = -1, fresh = true, eye = {};
 
   // Where the newest record now falls, coarsely: in live the axis shifts as the run grows.
   function axis(hud) {
@@ -347,9 +374,9 @@ function terrain() {
   const depthOf = (i, n) => Z - (i + 0.5 + (Math.max(n, 4) - n) / 2) * 2 * Z / Math.max(n, 4);
 
   return {
-    reset() { byTag = new Map(); rows = []; scale = 0; list = last = null; fullAt = -Infinity; from = -1; countedAxis = -1; fresh = true; },
+    reset() { byTag = new Map(); rows = []; scale = 0; list = last = null; fullAt = -Infinity; from = -1; countedAxis = -1; fresh = true; eye = {}; },
     stamp(hud) {
-      if (!still(hud)) return hud.time;
+      if (drifting(hud)) return hud.time;
       const history = hud.history ?? NONE;
       let tags = '';
       for (const a of hud.agents ?? NONE) tags += `${a.tag}${a.status},`;
@@ -372,7 +399,7 @@ function terrain() {
       v.ox = r.x + v.fx;
       v.oy = top + v.fy;
 
-      turn(v, held ? REST : REST + SWING * Math.sin(hud.time * Math.PI * 2 / 24));
+      turn(v, camera(eye, hud, REST, t => REST + SWING * Math.sin(t * Math.PI * 2 / 24)));
 
       // the floor, quiet: its outline and a few lines along the rows
       for (let i = 0; i <= 4; i++) segment(ctx, v, -X, 0, -Z + Z * i / 2, X, 0, -Z + Z * i / 2, T.grid, 1);
@@ -451,7 +478,7 @@ function bars3d() {
   const SHAPE = { y0: 0, y1: H, z: Z, lo: 1.4, hi: 6, ref: 2.6 };
   const v = view(30 * DEG, 5.2);
   let columns = [], rows = [], cells = [], most = 0, calls = 0, scale = 0;
-  let matrix = null, primed = false;
+  let matrix = null, primed = false, eye = {};
   let toolState = new Map(), tagState = new Map(), cellState = new Map(), fresh = true;
   // the matrix is a new object exactly when a call is added, so a number per object tells them apart
   const ids = new WeakMap();
@@ -496,11 +523,11 @@ function bars3d() {
 
   return {
     reset() {
-      matrix = null; columns = []; rows = []; cells = []; most = calls = scale = 0; primed = false; fresh = true;
+      matrix = null; columns = []; rows = []; cells = []; most = calls = scale = 0; primed = false; fresh = true; eye = {};
       toolState = new Map(); tagState = new Map(); cellState = new Map();
     },
     stamp(hud) {
-      if (!still(hud)) return hud.time;
+      if (drifting(hud)) return hud.time;
       const m = hud.toolMatrix;
       if (m && !ids.has(m)) ids.set(m, ++made);
       let states = '';
@@ -537,7 +564,7 @@ function bars3d() {
       const X = v.X;
       v.ox = r.x + v.fx;
       v.oy = top + v.fy;
-      turn(v, held ? REST : REST + SWING * Math.sin(hud.time * Math.PI * 2 / 24));
+      turn(v, camera(eye, hud, REST, t => REST + SWING * Math.sin(t * Math.PI * 2 / 24)));
 
       // the floor, a tile per place
       const nx = columns.length ? slots() : TOOLS, nz = Math.max(rows.length, 4);
@@ -604,7 +631,7 @@ function cube() {
   const EDGES = [[0, 1], [0, 2], [0, 4], [1, 3], [1, 5], [2, 3], [2, 6], [4, 5], [4, 6], [3, 7], [5, 7], [6, 7]];
   const members = [], order = [], spots = [], levels = [], writes = [];
   const bounds = { x: 0, y: 0, w: 0, h: 0 }, label = { x: 0, y: 0, slot: 0 };
-  let places = new WeakMap(), axes = [{}, {}, {}], fresh = true;
+  let places = new WeakMap(), axes = [{}, {}, {}], fresh = true, eye = {};
 
   function edge(ctx, hud, i) {
     const [a, b] = EDGES[i], axis = i < 3, z = (corners[a].z + corners[b].z) / 2;
@@ -672,9 +699,9 @@ function cube() {
   }
 
   return {
-    reset() { places = new WeakMap(); axes = [{}, {}, {}]; members.length = 0; fresh = true; },
+    reset() { places = new WeakMap(); axes = [{}, {}, {}]; members.length = 0; fresh = true; eye = {}; },
     stamp(hud) {
-      if (!still(hud)) return hud.time;
+      if (drifting(hud)) return hud.time;
       let agents = '';
       for (const a of hud.agents ?? NONE) {
         if (a.kind !== 'workflow') agents += `${a.tag},${a.status},${a.tokens},${Math.floor(a.elapsed || 0)},${a.depth};`;
@@ -706,7 +733,7 @@ function cube() {
       const X = v.X, Z = v.Z;
       v.ox = r.x + v.fx;
       v.oy = top + v.fy;
-      turn(v, held ? REST : REST + hud.time * Math.PI * 2 / TURN);
+      turn(v, camera(eye, hud, REST, t => REST + t * Math.PI * 2 / TURN));
       for (let i = 0; i < 8; i++) project(v, i & 1 ? X : -X, i & 4 ? Y : -Y, i & 2 ? Z : -Z, corners[i]);
 
       // floor grid, then the edges behind the middle
