@@ -1862,7 +1862,7 @@ as `What each light means`, opened in a new tab, and the README links to the fil
 
 ### 9.14 Not in this round
 
-A mascot, sound, a recap card, week figures, counts of sessions, agents, tokens or tool
+Sound, a share card, week figures, counts of sessions, agents, tokens or tool
 calls, any figure in money, stale or stuck detection, rebuilding missed events from the tools'
 files, new centrepieces or skins, making charts inspectable. `Interrupt` for Codex: Codex already
 reports an aborted turn in its session file (7.1).
