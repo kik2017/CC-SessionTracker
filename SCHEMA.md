@@ -1061,11 +1061,19 @@ export function createCodexSource({ state, emit, env = process.env, now = Date.n
   stored config decides (7.6), and it is off until the user turns it on.
 - **Poll sizes, not times.** On Windows a Codex session file keeps its creation mtime while it grows,
   and `fs.watch` cannot be trusted for the same reason. Every 1 s: `stat` the files known to be live.
-  Every 5 s: list the folders for today and yesterday (local dates) for new files. Read from the last
-  byte offset, whole lines only. A line that will not parse is skipped and counted.
+  Every 5 s: list the folders for today and yesterday (local dates) for new files. Once a minute, on
+  the first look and whenever reading is switched on: sweep the folders from 2 to 30 days back, one
+  `stat` per file not yet followed, because a thread stays in the folder of the day it began however
+  long it runs. Read from the last byte offset, whole lines only. A line that will not parse is
+  skipped and counted.
 - **First sight of a file.** If its last record is older than 12 hours, remember its size and import
   nothing. Otherwise import it from the top. Imported events carry `at` (the record's time) and are
-  logged with `ts` = now.
+  logged with `ts` = now. In an older folder the last record is found by reading the file's tail
+  (64 KB, up to 4 MB), and a file with no readable last record counts as quiet. A quiet file that
+  later grows is adopted: it gets a `SessionStart` with its original time and then only its new
+  records, so its turns before that are not shown and its name, without a Codex title, is its first
+  new prompt. A thread that began more than 30 days ago is found only if the log already knows it or
+  a hook names it.
 - **Restart.** The reducer keeps, per Codex thread, the highest `ord` applied (`state.codex`, a Map of
   thread id to `{ ord }`, filled during replay). A file is re-read from the top and records with an
   ordinal at or below that are skipped, so nothing is logged twice.

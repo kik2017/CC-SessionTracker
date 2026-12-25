@@ -12,7 +12,8 @@ its app-server schema and were not observed.
 `CODEX_HOME` (default `~/.codex`):
 
 - `sessions/YYYY/MM/DD/rollout-<local time>-<thread id>.jsonl`: one file per thread, created when the
-  thread starts, appended and flushed line by line while it runs. Every file ends in a newline.
+  thread starts, appended and flushed line by line while it runs. Every file ends in a newline. A
+  thread stays in the folder of the day it began, however long it runs.
 - `session_index.jsonl`: `{ id, thread_name, updated_at }` per line. The only place a thread's title is
   written as text. Not every thread has a line.
 
