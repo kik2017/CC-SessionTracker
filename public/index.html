@@ -75,6 +75,12 @@ body.offline #conn { color: #1b1d21; background: var(--amber); font-weight: 700;
 #waitBadge button:hover { background: #fff; }
 #strip { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; justify-content: space-between; padding: 6px 12px; background: var(--slate); font-weight: 600; letter-spacing: .03em; }
 
+/* as tall as the window, so that the credit rests at its foot when the list is short */
+main { display: flex; flex-direction: column; min-height: calc(100vh - var(--top)); }
+.credit { margin-top: auto; padding: 22px 12px 12px; font-size: 12px; color: var(--muted); }
+.credit a { color: inherit; text-underline-offset: 3px; }
+.credit a:hover { color: var(--text); }
+.credit :focus-visible { outline-offset: 2px; border-radius: 2px; }
 body.open main { margin-right: 380px; }
 #toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px; }
 #toolbar label { display: flex; align-items: center; gap: 5px; margin-right: 6px; cursor: pointer; }
@@ -315,6 +321,7 @@ dd.alert.failed { color: var(--red); }
   </div>
   <div class="empty" id="empty"></div>
   <section id="show" aria-label="Show" hidden></section>
+  <footer class="credit" id="credit"><a href="https://github.com/kik2017/CC-SessionTracker" target="_blank" rel="noopener noreferrer">CC-SessionTracker</a> · © 2026 @waitingonthecat · <a href="https://github.com/kik2017/CC-SessionTracker/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a></footer>
 </main>
 
 <aside id="drawer" aria-label="Node details" hidden>
@@ -674,7 +681,7 @@ function renderChrome() {
   $('#tabHistory').setAttribute('aria-selected', view === 'history' || view === 'snapshot');
   $('#tabShow').setAttribute('aria-selected', view === 'show');
   $('#show').hidden = view !== 'show';
-  $('#toolbar').hidden = view === 'show';
+  $('#toolbar').hidden = $('#credit').hidden = view === 'show';   // the Show tab has its own credit
   window.Show?.setActive(view === 'show');
   $('#strip').hidden = view !== 'snapshot';
   if (snapRun) setText($('#stripText'), `HISTORICAL SNAPSHOT · read only · ${dateTime(snapRun.startedAt)}`);
