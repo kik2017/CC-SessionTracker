@@ -1855,7 +1855,7 @@ differ. They are what "every light has a reason" means in code.
 2. **Idle looks idle.** While `scene.state` is `idle`, nothing streams, spins, drifts, sweeps,
    blinks, flashes or counts, and nothing reads as activity. This holds in every power mode and for
    the 3D panels' cameras. One thing is allowed, by the owner's ruling: **the heartbeat.** In a live
-   view the centrepiece's glow rises and falls slowly, one cycle in 5 s or more, by a small amount,
+   view the centrepiece's glow rises and falls slowly, one cycle in about 4 s, by a small amount,
    in its ice colour, with nothing travelling. It is a resting animation: it shows that nothing is
    working, and claims nothing else. It must be plainly slower and calmer than anything real work
    does, so the two cannot be confused in a clip. It is not drawn in a replay, and with
@@ -1874,6 +1874,17 @@ differ. They are what "every light has a reason" means in code.
 7. **No figure without a source.** Every number on the canvas is in "What each light means" with
    what it counts. A panel that has nothing true to show draws its frame and label and leaves the
    rest empty, as section 5 already says.
+
+**Clocks keep counting.** Elapsed time is real, so a clock is not fake activity: uptime, the
+runtime of anything still open, the spawn span and "4s ago" count on at idle. The runtime of a
+finished node holds at its end. A rate is different: the rate charts hold their last 60 s of work,
+captioned so, when nothing is working.
+
+**One switch per idle behaviour.** The owner judges how calm is too calm when they test. So each
+thing that these rules hold still at idle (each centrepiece's ambient motion, the heartbeat's
+period, the 3D cameras, the dot before the label, the roster's order, the rate charts, the callout's
+tour) is a named constant or a single test at the top of its file, so that letting one of them move
+a little at idle is a one-line change.
 
 What each owner found and changed is listed under "As audited", added to this section when the
 audit is in.
