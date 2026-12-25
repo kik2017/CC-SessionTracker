@@ -1744,6 +1744,15 @@ still working (`scene.totals.working`), because the picture must not show less t
 The change of colour takes at most 0.6 s each way. With `reducedMotion` it is the colour change
 alone. Nodes keep their own marks and rings throughout.
 
+So the centrepiece has three states a viewer can tell apart, and a fourth when the server is lost:
+
+| State | What the centrepiece does | What it means |
+|---|---|---|
+| `working` | ice; steady motion, and a pulse for each real event at its node | sessions are working |
+| `waiting` | yellow, with the clock; still apart from a slow even pulse, unless others still work | a session is waiting for a person |
+| `idle` | ice; the heartbeat of 9.12 rule 2 and nothing else | the tracker is on and connected; nothing is running |
+| `offline` | held still and dimmed, no heartbeat, under `DISCONNECTED` | the page has lost its server |
+
 **The receipt.** Clicking the clock or the foot's waited figure opens the receipt of 9.11 for the
 same scope. The toolbar's Session group gets a `Waits` button that does the same, so it can be
 reached from the keyboard. The attention strip of section 8 is unchanged.
@@ -1843,9 +1852,14 @@ differ. They are what "every light has a reason" means in code.
    because of the tree or one of its real events. Still decoration that claims nothing (a frame, a
    bracket, a grid, a steady glow) is allowed. Decoration that moves by itself is not: it is tied
    to a real quantity or made still.
-2. **Idle looks idle.** While `scene.state` is `idle`, nothing pulses, streams, spins, drifts,
-   sweeps, blinks or counts. A steady glow is fine. This holds in every power mode and for the 3D
-   panels' cameras.
+2. **Idle looks idle.** While `scene.state` is `idle`, nothing streams, spins, drifts, sweeps,
+   blinks, flashes or counts, and nothing reads as activity. This holds in every power mode and for
+   the 3D panels' cameras. One thing is allowed, by the owner's ruling: **the heartbeat.** In a live
+   view the centrepiece's glow rises and falls slowly, one cycle in 5 s or more, by a small amount,
+   in its ice colour, with nothing travelling. It has a reason: it means the tracker is on and
+   connected to its server. It must be plainly slower and calmer than anything real work does, so
+   the two cannot be confused in a clip. It stops the moment the page loses the server (rule 5), it
+   is not drawn in a replay, and with `reducedMotion` the glow is steady.
 3. **Working.** While it is `working`, steady ambient motion in the centrepiece is allowed: it says
    that something is working, which is true. A discrete signal (a pulse along a link, a flash, a
    burst, a particle sent somewhere) happens only for a real event of that kind, at that node.
