@@ -16,7 +16,8 @@ There is no build step and there are no dependencies. Node.js 20 or newer is eno
 | `server.mjs` | HTTP server, the log, replay on start, the event stream to the page, the sample run |
 | `lib/normalize.mjs` | Turns a raw hook payload, from either tool, into one small log event; summaries and redaction |
 | `lib/tree.mjs` | The rules: linking, status, runs, token roll-ups |
-| `lib/sources.mjs` | Reads transcripts for token counts; reads the app's files to confirm links and say where a session runs |
+| `lib/sources.mjs` | Reads transcripts for token counts and for when an approved tool began; reads the app's files to confirm links and say where a session runs |
+| `lib/stats.mjs` | The two wait feeds: the day's figure (`/api/stats`) and the receipt (`/api/waits`) |
 | `lib/codex.mjs` | Reads Codex's session files and turns their records into log events |
 | `lib/setup.mjs` | The `/api/setup` answers behind the welcome screen, and the guard on the ones that write |
 | `lib/config.mjs` | The dashboard's own choices, in `config.json` in the data folder |
@@ -25,6 +26,9 @@ There is no build step and there are no dependencies. Node.js 20 or newer is eno
 | `hook-forward.mjs` | The hooks that are commands (Claude Code's `SessionStart`, all of Codex's): passes the payload to the server and always exits 0 |
 | `public/index.html` | The page |
 | `public/onboarding.js`, `tour.js` | The welcome screen and `Setup`; the guided tour |
+| `public/receipt.js` | The receipt: the list of waits behind a figure, opened from Live and Show |
+| `public/lights.html` | The page at `/lights`: shows `docs/what-each-light-means.md` with a small renderer of its own |
+| `docs/what-each-light-means.md` | What drives each element of the Show tab. It ships with the program |
 | `public/show.js`, `show-theme.js` | The Show tab: canvas, counters, controls, replay, image and clip export; its colours and tool marks |
 | `public/show-reactor.js`, `show-brain.js`, `show-globe.js` | One file per Show style; each only draws |
 | `public/show-hud-frame.js`, `show-hud-logs.js`, `show-hud-charts.js`, `show-hud-solid.js` | Jarvis mode: frame and callout, the two log panels, the instruments, the three 3D charts |
@@ -34,6 +38,8 @@ There is no build step and there are no dependencies. Node.js 20 or newer is eno
 | `scripts/smoke.mjs` | Tries an unpacked package from start to finish |
 | `scripts/test.mjs` | Runs the project's tests, for `npm test` |
 | `test/` | The tests |
+| `test/stats.test.mjs` | The tests of the wait feeds |
+| `test/fixtures/log-0.3.jsonl` | A made-up 0.3 log, with waits and downtimes |
 
 ## The sample run
 
@@ -66,6 +72,8 @@ runs a bare `node --test`, which finds the same files in a clean checkout.
 | `setup.test.mjs` | The stored choices, Codex's `hooks.json`, the forwarder, and the API that can change files |
 | `platform.test.mjs` | Where files live on each system, the settings file, and the programs as they are really started |
 | `security.test.mjs` | Which files may be opened, redaction, stalls, and the settings file under bad input |
+| `stats.test.mjs` | Waits and downtime: the union rule, the two feeds, the made-up 0.3 log and the sample's figures |
+| `release-notes.test.mjs` | The form of the `CHANGELOG.md` entries and the release notes made from them |
 
 The tests use throwaway folders, and ports the system hands out (`setup.test.mjs` takes 58455 if it
 is free).
@@ -98,6 +106,13 @@ CCDASH_NO_APPFILES=1 node cli.mjs --port 58461
 
 Pick a port your everyday dashboard is not using. The page's Connect buttons then write into the
 throwaway folder. Screenshots for the documents come from the sample run only.
+
+To see waits without connecting anything, copy the made-up 0.3 log into the trial data folder before
+you start the server: create `$t\data` (`$t/data`) and copy `test/fixtures/log-0.3.jsonl` to
+`events.jsonl` in it. Copy it, never point `CCDASH_DATA` at the fixtures, because the server appends
+to its log. The times in the file are fixed in December 2026, so it is not part of today's figure: find
+its run under History, and replay it on the Show tab, where `Waits` opens its receipt.
+`/api/waits?run=<run id>`, with an id from `/api/runs`, gives the same list.
 
 Anything that arrives in a hook payload can come from anyone who can reach the port. Text is
 redacted and bounded before a pattern runs on it (`lib/normalize.mjs`), and a path is checked with

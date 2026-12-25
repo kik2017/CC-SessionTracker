@@ -309,3 +309,35 @@ A `claude -p` run reached the dashboard through the user-level hooks and was lab
 point reports itself that way (**seen**). It failed at login, so only its start and failure were seen. An interactive
 terminal session has not been tried. A `claude` started from inside a desktop app session inherits the
 app's marker and is labelled `Desktop app`.
+
+## 0.3: what was learned about waiting
+
+From Claude Code's hooks reference and the structure of real logs and transcripts on one Windows 11
+machine, December 2026. Structure only: no value from any session is given. **Seen** and **docs** are
+used as above.
+
+### Does Claude Code say when a permission prompt is answered?
+
+No. No hook event fires at approval (**seen**). The next event is the tool's `PostToolUse`, after the tool
+has run.
+
+### Can the approval be worked out afterwards?
+
+`PostToolUse` carries `duration_ms`, the tool's run time, which excludes time spent in a permission prompt
+(**docs**: the hooks reference says so). So the prompt was answered about `duration_ms` before the event,
+and the dashboard ends the wait there.
+
+### Which Claude Code wrote a transcript?
+
+Transcript lines carry a top-level `version` (**seen**). The dashboard reads it from the end of recent
+transcripts to decide whether the `Interrupt` hook may be added. The line format is internal to Claude
+Code.
+
+### Does anything say that an approved tool has started?
+
+Claude Code 2.1.353 and later writes a transcript line of type `call-started` with the call's
+`toolUseId` and a `timestamp` (**seen**). It is written for tools that do things, not for read-only tools or
+for questions to the user (**seen**). For a tool that needed permission, its time was when the prompt was
+answered, not when the tool finished (**seen**). It is undocumented. The line also holds the tool's input, which the dashboard neither stores nor logs.
+The dashboard's reader was derived from this structure and tested on made-up files; it has not been run
+against a live session.
