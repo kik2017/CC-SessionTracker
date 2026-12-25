@@ -673,3 +673,63 @@ test('the tool\'s own report can move a ToolStart\'s wait back, never forward', 
   w.hook(1520, 'PostToolUseFailure', { ...tool('Bash', 'b8', BUILD), duration_ms: 104_000, error: 'exit code 1' });
   assert.equal(w.state.waits.at(-1).to, ms(1416));
 });
+
+// ---- waitCut: the node still says waiting, and nobody is counting (SCHEMA.md 9.2) ----
+
+// every Node the three snapshot builders make of this state, as "id:waitCut" for those that have the field
+const cutMarks = w => {
+  const nodes = [
+    ...w.snap(1000).nodes,
+    ...[...w.state.runs.keys()].flatMap(id => runTree(w.state, id).nodes),
+    ...[...w.state.nodes.keys()].map(id => nodeDetail(w.state, id).node),
+  ];
+  return [...new Set(nodes.filter(n => 'waitCut' in n).map(n => `${n.id}:${n.waitCut}`))].sort();
+};
+const bashAsk = (w, at, extra = {}) => w.hook(at, 'PermissionRequest', { ...extra, ...tool('Bash', undefined, { command: 'ls' }) });
+
+test('waitCut marks a waiting node whose stay a downtime cut, until it leaves waiting or is asked again', () => {
+  const w = world();
+  begin(w);
+  startSubagent(w, 1, 'a1', 'map');
+  startSubagent(w, 1, 'a2', 'read');
+  bashAsk(w, 2, agent('a1'));
+  bashAsk(w, 3);
+  assert.deepEqual(cutMarks(w), [], 'no downtime: never');
+  server(w, 100, 'ServerStart', { alive: ms(50) });
+  assert.deepEqual(cutMarks(w), ['a:a1:true', `s:${SID}:true`]);
+  w.hook(110, 'Notification', { notification_type: 'permission_prompt' });
+  assert.deepEqual(cutMarks(w), ['a:a1:true', `s:${SID}:true`], 'a reminder begins no wait');
+  bashAsk(w, 120);
+  assert.deepEqual(cutMarks(w), ['a:a1:true'], 'a new counted wait');
+  w.hook(130, 'PostToolUse', { ...agent('a1'), ...tool('Bash', 'x', { command: 'ls' }) });
+  assert.deepEqual(cutMarks(w), []);
+  bashAsk(w, 140, agent('a2'));
+  assert.deepEqual(cutMarks(w), []);
+  server(w, 300, 'Gap', { from: ms(200) });
+  assert.deepEqual(cutMarks(w), ['a:a2:true', `s:${SID}:true`]);
+});
+
+test('a closed run\'s copy is marked only if its own stay was cut', () => {
+  const ended = () => {
+    const w = world();
+    begin(w);
+    spawnSession(w, 1);
+    w.hook(2, 'UserPromptSubmit', { prompt: wrapped(TASK) }, KID);
+    w.hook(3, 'PermissionRequest', tool('Bash', undefined, { command: 'ls' }), KID);
+    w.hook(4, 'SessionEnd', { reason: 'exit' });
+    const [run] = [...w.state.runs.keys()];
+    const kid = () => runTree(w.state, run).nodes.find(n => n.id === `s:${KID}`);
+    assert.equal(kid().status, 'waiting', 'the run closed while the child waited');
+    return { w, kid };
+  };
+  // answered later, with no downtime: the copy still says waiting, and nothing was cut
+  const calm = ended();
+  calm.w.hook(10, 'PostToolUse', tool('Bash', 'x', { command: 'ls' }), KID);
+  assert.ok(!('waitCut' in calm.kid()));
+  // cut after the run closed, then answered: the copy is marked
+  const cut = ended();
+  server(cut.w, 100, 'ServerStart', { alive: ms(50) });
+  assert.equal(cut.kid().waitCut, true);
+  cut.w.hook(110, 'PostToolUse', tool('Bash', 'x', { command: 'ls' }), KID);
+  assert.equal(cut.kid().waitCut, true);
+});

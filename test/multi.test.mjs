@@ -784,7 +784,7 @@ test('sample=1 answers every endpoint from the sample, and the real log is not t
   assert.deepEqual((await s.get('/api/state?sample=0')).body.nodes.map(n => n.sid), ['mine']);
   // the wait clock: the made-up figures of scripts/make-sample.mjs, a little older by now
   const { body: stats } = await s.get('/api/stats?sample=1');
-  assert.deepEqual([stats.sample, stats.today.wait.count, stats.today.wait.open, stats.today.down], [true, 3, true, { ms: 0, count: 0 }]);
+  assert.deepEqual([stats.sample, stats.today.wait.count, stats.today.wait.open, stats.today.down], [true, 3, true, { ms: 0, count: 0, beforeMs: 0 }]);
   assert.equal(stats.today.wait.ms, stats.today.wait.longestMs + 32_000);
   assert.ok(stats.today.wait.longestMs >= 110_000 && stats.today.wait.longestMs < 190_000, `${stats.today.wait.longestMs}`);
   const { body: receipt } = await s.get('/api/waits?sample=1');
@@ -808,8 +808,10 @@ test('the heartbeat file lets the next start say when the last run ended', async
   assert.ok(started.ev === 'ServerStart' && !('alive' in started), 'no file yet: nothing to say');
   assert.ok(alive() >= started.ts && alive() <= Date.now());
   if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(first.data, 'alive')).mode & 0o777, 0o600);
+  await first.post({ hook_event_name: 'SubagentStart', session_id: 'mine', agent_id: 'a1', agent_type: 'Explore' }); // a run
   await first.post({ hook_event_name: 'PermissionRequest', session_id: 'mine', tool_name: 'Bash', tool_input: { command: 'ls' } });
   await new Promise(resolve => setTimeout(resolve, 150));
+  assert.ok(!JSON.stringify((await first.get('/api/state')).body).includes('waitCut'));
   const open = (await first.get('/api/stats')).body.today.wait;
   assert.deepEqual([open.count, open.open], [1, true]);
   await first.stop();
@@ -826,7 +828,18 @@ test('the heartbeat file lets the next start say when the last run ended', async
   assert.ok(down.ms >= 1000 && down.ms < restarted.ts - second.events()[1].ts + 1);
   const wait = list.items.find(i => i.type === 'wait');
   assert.deepEqual([wait.cut, wait.open, wait.end], [true, false, { ev: 'Down', why: 'stopped' }]);
-  assert.equal((await second.get('/api/state')).body.nodes[0].status, 'waiting');
+  // the tree still says waiting, and says that nobody is counting: in every place that sends a node
+  const marked = nodes => nodes.map(n => [n.id, n.status, n.waitCut]).sort();
+  const expected = [['a:a1', 'working', undefined], ['s:mine', 'waiting', true]];
+  const { body: state } = await second.get('/api/state');
+  assert.deepEqual(marked(state.nodes), expected);
+  assert.deepEqual(marked((await second.get(`/api/run?id=${encodeURIComponent(state.runs[0].id)}`)).body.nodes), expected);
+  assert.equal((await second.get('/api/node?id=s:mine')).body.node.waitCut, true);
+  const stop = new AbortController();
+  const stream = await fetch(`${second.url}/api/stream`, { signal: stop.signal });
+  const sent = new TextDecoder().decode((await stream.body.getReader().read()).value);
+  stop.abort();
+  assert.deepEqual(marked(JSON.parse(sent.slice(sent.indexOf('{'))).nodes), expected);
   await second.stop();
 
   // a file that says nothing is no error
