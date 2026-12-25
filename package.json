@@ -29,6 +29,7 @@
     "FINDINGS.md",
     "sample/",
     "docs/codex-format.md",
+    "docs/what-each-light-means.md",
     "CHANGELOG.md"
   ],
   "scripts": {

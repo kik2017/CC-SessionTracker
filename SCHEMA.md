@@ -1426,11 +1426,13 @@ dense panels were asked for by the owner and are part of the look.
 
 ---
 
-## 9. 0.3: the cat, the wait timer, the recap card, and trust
+## 9. 0.3: every light has a reason
 
-Everything in sections 1 to 8 still holds. This section adds fields, one endpoint and four page parts.
-Nothing here changes the meaning of an old log, and a log written by 0.3 is still read by 0.2.0: the
-one new event has no `sid`, which 0.2.0 ignores, and the new field on `ServerStart` is not looked at.
+The waiting-on-you clock and its receipt, recorded downtime, the connection check, the `Interrupt`
+hook, exports that say where they came from, and an honesty pass on the Show tab. Everything in
+sections 1 to 8 still holds unless this section says otherwise. Nothing here changes the meaning of
+an old log, and a log written by 0.3 is still read by 0.2.0: the one new event has no `sid`, which
+0.2.0 ignores, and the new field on `ServerStart` is not looked at.
 
 ### Who owns what in this round
 
@@ -1441,15 +1443,15 @@ One owner per file. Nobody edits a file they do not own; a needed change is repo
 | architect | `SCHEMA.md`, `package.json`, merges, the placeholder versions named below |
 | core | `lib/tree.mjs`, `lib/stats.mjs`, `server.mjs`, `lib/sources.mjs`, `lib/normalize.mjs`, `sample/**`, `scripts/make-sample.mjs`, `test/tree.test.mjs`, `test/multi.test.mjs`, `test/codex.test.mjs`, new `test/stats.test.mjs`, new `test/fixtures/log-0.3.jsonl` |
 | setup | `lib/hooks.mjs`, `hooks.mjs`, `lib/setup.mjs`, `lib/paths.mjs`, `lib/config.mjs`, `cli.mjs`, `hook-forward.mjs`, `test/setup.test.mjs`, `test/platform.test.mjs`, `test/security.test.mjs` |
-| cat | `public/mascot/**` |
-| recap | `public/recap.js` |
-| page | `public/index.html`, `public/onboarding.js`, `public/tour.js` |
+| page | `public/index.html`, `public/onboarding.js`, `public/tour.js`, new `public/receipt.js`, new `public/lights.html` |
+| show-host | `public/show.js`, `public/show-theme.js` |
+| show-styles | `public/show-reactor.js`, `public/show-brain.js`, `public/show-globe.js` |
+| show-panels | `public/show-hud-frame.js`, `public/show-hud-logs.js`, `public/show-hud-charts.js`, `public/show-hud-solid.js` |
 | docs (after the rest is merged) | `README.md`, `CHANGELOG.md`, `docs/**`, `FINDINGS.md` |
 
 Placeholder versions are on the branch before anyone starts, so each owner can build against the
-others: `lib/stats.mjs` and the `/api/stats` route (fixed made-up figures), `state.heard` (all null),
-the static routes of 9.8, and unchanged copies of the cat's drawing and sound code in
-`public/mascot/`.
+others: `lib/stats.mjs` with the `/api/stats` and `/api/waits` routes (fixed made-up figures in the
+final shape), `state.heard` (all null), and the static routes of 9.6.
 
 The rules of section 7 for build sessions apply unchanged: never read the real `~/.claude` or
 `~/.codex`, never write a real settings file, never touch port 58431; tests and trial servers run on
@@ -1503,71 +1505,111 @@ saying `waiting`. A new stay in `waiting` (a later `PermissionRequest`) is a new
 which at least one node was waiting. Two nodes waiting together are counted once. A wait still open
 is counted up to now.
 
-The reducer keeps every finished wait as `{ id, app, from, to }` (`state.waits`, in the order they
-ended) and every downtime (`state.downs`, in order), for as long as the log is replayed. Neither is
+The reducer keeps every finished wait as `{ id, app, from, to, start, end, cut }` (`state.waits`, in
+the order they ended; `start` and `end` as in 9.3) and every downtime (`state.downs`, in order), for as long as the log is replayed. Neither is
 sent to the page as a list; they feed 9.3 only.
 
 Known limit, to be stated in the README: a real wait that spans a restart or a sleep is counted only
 up to that moment, so the figure can be too low and is never too high.
 
-### 9.3 The stats feed: `GET /api/stats`
+### 9.3 The two feeds: `GET /api/stats` and `GET /api/waits`
 
-Numbers and times only. No name, path, prompt, command, id or tool name is in this answer, so
-nothing built from it (the timer, the recap card) can leak one. Computed from the reducer's state,
-never by reading the log again; it must answer quickly on a log of 100,000 events. With `sample=1`
-it answers from the sample's state.
+Both are computed from the reducer's state, never by reading the log again, and must answer quickly
+on a log of 100,000 events. With `sample=1` they answer from the sample's state.
+
+**`/api/stats`** is the day's figure, light enough to ask for often. Numbers and times only.
 
 ```jsonc
 {
   "now": 1798019904655,
   "sample": false,
-  "today": Period,
-  "week": Period
-}
-
-// Period
-{
-  "from": 1797984000000,   // today: the server's local midnight. week: local midnight six days earlier
-                           //   (today and the six days before it). Sample: the sample's first event, for both.
-  "to": 1798019904655,     // now
-  "sessions": 7,           // session nodes, either app, placeholders left out, with an event in the period
-  "agents": 23,            // subagent and teammate nodes, spawned Codex threads included, with an event in
-                           //   the period. Workflow nodes are groupings and are not counted.
-  "apps": { "claude": 6, "codex": 1 },   // those sessions per app; an app with none is left out
-  "tokens": { "total": 4400000, "estimated": true },
-  "tools": 412,            // tool calls begun in the period (PreToolUse), on any node
-  "wait": {
-    "ms": 2820000,         // wait time in the period, by the rule of 9.2, up to "now"
-    "count": 3,            // waits with any part in the period
-    "longestMs": 1260000,  // the longest single wait, counting only its part inside the period
-    "open": true           // a counted wait is open at "now": the page may count on from "ms" by itself
-  },
-  "down": {
-    "ms": 7200000,         // time in the period that was not recorded: the downtimes of 9.1, plus the
-                           //   part of the period before the log's first event
-    "count": 2             // how many separate stretches that was
+  "today": {
+    "from": 1797984000000,   // the server's local midnight. Sample: the sample's first event.
+    "to": 1798019904655,     // now
+    "wait": {
+      "ms": 2820000,         // wait time in the period, by the rule of 9.2, up to "now"
+      "count": 3,            // waits with any part in the period
+      "longestMs": 1260000,  // the longest single wait, counting only its part inside the period
+      "open": true,          // a counted wait is open at "now": the page may count on from "ms" by itself
+      "openSince": 1798019000000   // where the unbroken stretch of waiting that reaches "now" began; null when not open
+    },
+    "down": {
+      "ms": 7200000,         // time in the period that was not recorded: the downtimes of 9.1, plus the
+                             //   part of the period before the log's first event
+      "count": 2             // how many separate stretches that was
+    }
   }
 }
 ```
 
-- "With an event in the period" means the node's `lastEventAt` is at or after `from`. Periods end now.
-- **Tokens** in a period are the rises in each node's own total (helpers included, as in section 3)
-  that the dashboard read during the period, placed at the reading's own time (`at`, else `ts`). A
-  node's first reading counts whole only when the node was seen from its start (an agent, or a
-  session with `fromStart`); for a session that was already running it is a baseline and counts
-  nothing. `estimated` is true when any node counted in the period is still running, has a partly
-  read transcript, or should have a figure and has none.
-- **Tools** and token rises are kept in 15-minute slots of epoch time, which every time zone's
-  midnight falls on, so no figure needs the log again.
-- A figure that cannot be stood behind is not in the feed: there are no durations of sessions or
-  agents, because an interrupted or lost one never reports its end.
+**`/api/waits`** is the receipt: the waits and the downtimes behind a figure. It holds names and
+one-line event summaries, like `/api/node`, so the Show tab shows it under its own privacy rule (9.11).
+
+| Query | Which nodes | From | To |
+|---|---|---|---|
+| `scope=today` | every node | as `today` above | now |
+| `run=<run id>` | the run's root and members (a closed run: its final tree) | the run's `startedAt` | its `endedAt`, or now while open |
+| `root=<node id>` | that node and everything beneath it now | its `startedAt` | now |
+
+An unknown run or node answers `404` with `{}`.
+
+```jsonc
+{
+  "now": 1798019904655, "sample": false,
+  "scope": "today",                 // "today" | "run" | "root"
+  "from": 1797984000000, "to": 1798019904655,
+  "wait": { "ms": …, "count": …, "longestMs": …, "open": …, "openSince": … },   // as in /api/stats, over this scope
+  "down": { "ms": …, "count": … },
+  "items": [ Wait | Down, … ],      // oldest first by "from"
+  "truncated": false                // true when only the latest 500 items are given
+}
+
+// Wait
+{
+  "type": "wait",
+  "node": "a:a1111111111111111",
+  "name": "Example subagent",       // the node's name
+  "root": "Example task",           // its root's name; absent when the node is a root
+  "app": "claude", "kind": "subagent",
+  "from": 1798019000000,
+  "to": 1798019060000,              // null while it is open
+  "ms": 60000,                      // its length inside the scope, up to "now" while open
+  "counted": 52000,                 // the part of "ms" not already covered by a wait that began earlier.
+                                    //   The "counted" values of all waits add up to wait.ms exactly.
+  "open": false,
+  "cut": false,                     // true: a downtime ended its counting (9.2)
+  "start": { "ev": "PermissionRequest", "tool": "Bash", "text": "Bash: echo example" },
+  "end":   { "ev": "PostToolUse", "tool": "Bash", "text": "Bash: echo example" }
+                                    // null while open. For a cut wait: { "ev": "Down", "why": "stopped" }
+}
+
+// Down
+{ "type": "down", "from": …, "to": …, "ms": …, "why": "stopped" }   // "stopped" | "asleep" | "before"
+                                    // "before": the part of the scope before the log's first event
+```
+
+- `start` and `end` are the events that put the node into `waiting` and took it out. `text` is the
+  event's one-line description exactly as a node's event list shows it (`/api/node`): it was redacted
+  and cut to length when it was logged, and nothing more of the event is kept. `tool` is the tool's
+  name when the event has one, and is left out otherwise.
+- A wait and a downtime are clipped to the scope. Items of both kinds are in one list so that a
+  gap appears where it happened.
+- **Codex waits.** A Codex node is `waiting` only through a Codex approval hook (7.4), so a Codex
+  wait exists only when approval alerts are really connected. Whether such waits are *counted* by
+  these two feeds is one switch: `CCDASH_CODEX_WAITS=1` counts them, `=0` leaves them out, and
+  without it the constant `CODEX_WAITS` in `lib/stats.mjs` decides. It is `false` until the alerts
+  have been seen working on a real Codex. Left out, a Codex wait is in neither feed; the tree still
+  shows the node as `waiting`, as in 0.2.
 - The sample: `scripts/make-sample.mjs` gives the sample run two finished waits that overlap each
   other, as well as the wait still open at its end, so the union rule can be checked by hand. The
   expected figures are written as a comment in that script and asserted in `test/stats.test.mjs`.
-  The sample holds no downtime.
+  The sample holds no downtime. Its open wait is a Claude node, so the clock runs in the sample
+  whatever the Codex switch says.
+- There is no figure for sessions, agents, tokens or tool calls in 0.3, and no week.
 
-`lib/stats.mjs` exports `periodStats(state, { now, sample = false, firstTs })` returning the object
-above; `server.mjs` picks the state and calls it. Its helpers for the union are exported for tests.
+`lib/stats.mjs` exports `periodStats(state, { now, sample, codexWaits })` and
+`waitList(state, { scope, id, now, sample, codexWaits })` (null for an unknown id); `server.mjs`
+picks the state and calls them. The union helpers are exported for tests.
 
 ### 9.4 The connection check
 
@@ -1628,79 +1670,84 @@ new enough.
 
 ### 9.6 Files the server serves, and what the page shares
 
-New static routes, all from `public/`: `/mascot/cat.js`, `/mascot/sounds.js`,
-`/mascot/companion.js`, `/recap.js`. A file that is missing answers 404 and its part of the page
-simply does not appear.
+New static routes:
 
-`index.html` loads, after the Show files and before `onboarding.js`: `/mascot/cat.js`,
-`/mascot/sounds.js`, `/mascot/companion.js`, `/recap.js`. It adds to `window.CCDash`:
+| Path | File | Type |
+|---|---|---|
+| `/receipt.js` | `public/receipt.js` | `text/javascript` |
+| `/lights` | `public/lights.html` | `text/html` |
+| `/lights.md` | `docs/what-each-light-means.md` | `text/markdown` |
+
+A file that is missing answers 404 and its part of the page simply does not appear.
+
+`index.html` loads `/receipt.js` after the Show files and before `onboarding.js`.
+
+The page tells the Show host about the connection: it calls `window.Show?.setOnline?.(on)` with
+`false` when the stream to the server is lost and `true` when a snapshot arrives again. The host
+provides `Show.setOnline(on)`; until it is called the host takes the page to be online.
+
+### 9.7 The clock on Show (`show.js`, the three styles)
+
+When a session waits for the user, the Show tab says so in a way that reads in a silent 15-second
+vertical clip: the centrepiece changes state and a clock counts up.
+
+**Where the figures come from.** The host asks `/api/waits` for the tree it shows: `run=<id>` for
+a past run, `root=<id>` for a live tree. It asks when a tree is chosen, whenever a snapshot changes
+which nodes are waiting, and at least once a minute while live. From the items it works out, for
+the moment being shown (`hud.now`: the real clock in live, the run's clock in a replay):
 
 ```js
-CCDash.onState(fn)   // fn(snapshot) for every snapshot the page shows on Live, real or sample, and
-                     // fn(null) when the connection to the server is lost. Called at once with the
-                     // latest one when there is one.
+scene.wait = hud.wait = {
+  active,   // a counted wait covers this moment
+  ms,       // how long the unbroken stretch of waiting that covers this moment has lasted; 0 when not active
+  total,    // wait time from the start of the scope up to this moment (the union, as in 9.2)
+  count,    // waits begun up to this moment
+};
+scene.state = hud.state =   // the first that applies
+    'offline'   // live, and the page has lost the server (9.6)
+  | 'waiting'   // wait.active
+  | 'working'   // at least one node of the tree is working at this moment
+  | 'idle';     // none of the above
 ```
 
-and one strip on the Live tab, above the tree's toolbar, shown on Live only:
+In a replay the clock follows the replay: the same sums at the replay's own moment, so the clock
+runs at the replay's speed and stops where a wait really ended. A wait the feeds do not count
+(9.3, Codex) changes neither `wait` nor `state`; the node keeps its own waiting ring.
+
+**What the host draws,** on the canvas, in both HUD modes and both frames, so that it is in every
+saved image and clip:
+
+- While `waiting`: the words `WAITING FOR A HUMAN` and under them the clock, `00:47` (`1:02:47`
+  from an hour), in the waiting colour, in fixed-width digits that change once a second and never
+  ease or blink. It sits just below the core, inside the safe box, and never covers the core's
+  middle. The digits are at least 9% of the safe box's height in Portrait and 7% in Wide.
+- At any time when `total` is above zero: `WAITED FOR A HUMAN 2M 40S · 3 WAITS` in the foot line of
+  the HUD, where `1 waiting` stood. It stays after the wait is over and through the end of a replay.
+- Both are drawn from `hud.wait` alone. Neither is shown for a figure of zero.
+
+**What a style does.** Section 6 said the centrepiece never changes hue with state; that is
+overridden for one state. While `scene.state` is `waiting` the centrepiece takes
+`ShowTheme.status.waiting` in place of ice, and everything that travels, spins or streams in it
+stops. A slow, even pulse of its glow (one cycle in 2 s or more) is allowed, because waiting is the
+one thing being said. The change takes at most 0.6 s each way. With `reducedMotion` it is the
+colour change alone. Nodes keep their own marks and rings throughout.
+
+**The receipt.** Clicking the clock or the foot's waited figure opens the receipt of 9.11 for the
+same scope. The toolbar's Session group gets a `Waits` button that does the same, so it can be
+reached from the keyboard. The attention strip of section 8 is unchanged.
+
+The host may also use the waits to mark every wait on the replay timeline (`hud.marks`), which
+lifts the limit of 7.8.
+
+### 9.8 The wait timer on Live (`#waitTimer`, page)
+
+One line on the Live tab, in a strip above the tree's toolbar, shown on Live only. It is a button:
 
 ```html
-<div id="companion">
-  <div id="cat"></div>          <!-- the cat's slot: everything inside is companion.js's -->
-  <div id="waitTimer"></div>    <!-- 9.8, the page's own -->
-  <button id="recapButton" type="button">Recap</button>   <!-- calls window.Recap?.open() -->
-</div>
+<div id="waitStrip"><button id="waitTimer" type="button"></button></div>
 ```
 
-The page hides `#recapButton` when `window.Recap` is missing, and the strip still works with an
-empty `#cat`. At a narrow width the strip wraps; it never pushes the tree off the first screen
-(at 375 px wide it is at most 120 px high).
-
-### 9.7 The cat (`public/mascot/`)
-
-`cat.js` draws him (`window.Cats.cat(g, mood, 'orange', age, opts)`, a unit box with his feet at
-the origin), `sounds.js` synthesises his sounds (`window.CatSounds`), `companion.js` is his life on
-the Live tab. Each file starts with a short header naming him as the @waitingonthecat mascot, and
-`public/mascot/README.md` says in one place what the licence question is, so that either answer
-means editing that folder only. Original art and synthesised sound; nothing is downloaded and no
-image or sound file is shipped.
-
-**States.** He reads the tree and nothing else: the snapshots from `CCDash.onState`. He has no
-other trigger, so he can never react to a wait the dashboard has not detected. A Codex node is
-`waiting` only through a Codex approval hook (7.4), so he taps for Codex only when approval alerts
-are really connected.
-
-| State | When | Pose |
-|---|---|---|
-| asleep | no node in the snapshot is `working` or `waiting`; also when there is no snapshot or the connection is lost | `sleep` (new: curled up, eyes shut, slow breathing, drifting z's) |
-| typing | at least one node is `working` and none is `waiting` | `type` |
-| tapping | at least one node is `waiting` | `tap` |
-
-Every node of the snapshot counts, whatever the tree's filters hide. He follows the sample run in
-sample mode. He is on the Live tab only and does not animate while his slot is not on screen or the
-page is hidden. A change of state takes at most 0.4 s.
-
-**Reduced motion.** When the system asks for it, he is a still picture of the pose for his state,
-redrawn only when the state changes: no loop, no drifting z's, no tapping paw.
-
-**Meow.** Off until the user turns it on. With it on, a meow plays when a new wait begins: a node
-that is `waiting` with a `waitingSince` the page has not seen in an earlier snapshot. Waits already
-there in the first snapshot after the page loads, after sample mode is switched, or after the
-connection comes back make no sound. One meow per wait, and at most one meow in any 10 s, so several
-sessions asking at once meow once. It plays when the tab is in the background too. If the browser
-has not yet allowed sound (no click or key on the page since it loaded), the meow is skipped and
-the sound button says so; nothing is queued. The sound is the existing `meow` effect.
-
-**Controls**, inside his slot: a sound button (`Meow on new waits`, pressed or not) and `Hide cat`.
-Hidden, the slot holds only a small `Show cat` button and nothing is drawn or played. Both choices
-are remembered in the browser (`localStorage` keys `cat.show`, default true, and `cat.sound`,
-default false).
-
-**Size.** About 96 CSS px tall at a desktop width, 64 at 560 px and under, drawn at the device's
-pixel scale (at most 2).
-
-### 9.8 The wait timer (`#waitTimer`, page)
-
-One line on the Live tab, from `today` of `/api/stats`:
+Its words come from `today` of `/api/stats`:
 
 - `Waited for you today: 47 min`, then muted `3 waits · longest 21 min`.
 - No waits: `Nothing has waited for you today.`
@@ -1711,36 +1758,111 @@ One line on the Live tab, from `today` of `/api/stats`:
 
 The page asks again when a snapshot arrives (at most once in 5 s) and at least once a minute, and
 while `wait.open` is true it counts on by itself between answers. The figure is the server's; the
-page never works out a wait from the tree.
+page never works out a wait from the tree. Clicking the line opens the receipt (9.11) for
+`scope=today`. At 375 px wide the strip is at most 64 px high.
 
-### 9.9 The recap card (`public/recap.js`)
+### 9.9 Exports (`show.js`)
 
-`window.Recap = { open(period) }` opens a dialog over the page: a preview, `Today` / `This week`,
-`Portrait` / `Square`, `Save PNG`, `Close` (Escape closes; focus returns to the button). It reads
-`CCDash.api('/api/stats')` when it opens and when the period is switched, and draws on a canvas.
+- **MP4 where the browser can.** The clip is recorded in the first of these that
+  `MediaRecorder.isTypeSupported` accepts: `video/mp4;codecs=avc1.640028`,
+  `video/mp4;codecs=avc1.42E01E`, `video/mp4`, then the WebM types of 0.2. The button says which
+  the user will get, `Record clip (MP4)` or `Record clip (WebM)`, and the file's extension and type
+  match. With no recorder at all the button is disabled and its tooltip says why.
+- **A source label in every picture.** Every frame the host draws carries exactly one of these, as
+  part of the canvas, so every saved PNG and every recorded clip has it:
 
-- **Shapes:** portrait 1080 x 1350, square 1080 x 1080. The saved file is the canvas at that size:
-  `recap-today-20261226.png`, `recap-week-20261226.png`.
-- **On the card,** from the stats feed only: the title `MY AI TODAY` or `MY AI THIS WEEK`; the date
-  or the date range; `Sessions`, `Agents`, `Tokens` (with `≈` before it when estimated),
-  `Tool calls`; `Waited on me` with the wait time, and beneath it `3 waits · longest 21 min`; when
-  both tools had sessions, the two tool marks with their counts. The cat: tapping when the wait time
-  is a minute or more, otherwise in his sunglasses, drawn as a still.
-- **The foot of the card:** `Recorded activity`, and when `down.ms` is a minute or more,
-  `· dashboard off for 2 h 10 min of this period`. Then the credit, the same words as the Show
-  picture: `CC-SESSIONTRACKER · © 2026 @WAITINGONTHECAT`.
-- **Sample mode:** a band across the card reading `SAMPLE DATA`, part of the saved picture.
-- **Never on it:** a name, a path, a prompt, a command, an id. The card is drawn from 9.3 alone and
-  `recap.js` reads no other endpoint and nothing from the page's tree.
-- Colours come from `ShowTheme` (section 6); system fonts only.
+  | Label | When |
+  |---|---|
+  | `SAMPLE` | the sample run is on screen (`SAMPLE · REPLAY` in a replay of it) |
+  | `REPLAY` | a replay of a real run (with its speed, and `REPLAY ENDED` at the end, as today) |
+  | `LIVE` | a real tree, live |
+  | `DISCONNECTED` | a real tree, live, with the server lost (9.12) |
+
+  It is the first words of the line at the top of the safe box, in both HUD modes and both frames,
+  at least 14 px at a 1080 px wide export, on the scrim, with nothing ever drawn over it. No
+  setting, mode or full-screen view removes it.
 
 ### 9.10 Contrast
 
 The `working below` count on a row that is waiting, selected and collapsed reaches at least 4.5:1
 against the row (it was 4.45:1).
 
-### 9.11 Not in this round
+### 9.11 The receipt (`public/receipt.js`, page)
 
-Wait marks in a replay, a history of waits per run, per-day charts, any figure in money, stuck
-detection, rebuilding missed events from the tools' files. `Interrupt` for Codex: Codex already
+The first inspectable element: the list of waits behind a figure. One implementation, used by the
+Live timer and by the Show host.
+
+```js
+window.Receipt = {
+  // which: { scope: 'today' } | { run: id } | { root: id }
+  // names: false hides names and summaries (the Show tab with "Show names" off)
+  // label(nodeId): the text to show for a node when names is false (the Show host's own tags)
+  open(which, { names = true, label = null } = {}) {},
+  close() {},
+};
+```
+
+It fetches `CCDash.api('/api/waits?…')` and shows a dialog over the page (Escape and a `Close`
+button close it; focus returns to what opened it; it reads again every 5 s while a wait is open).
+
+- **Head:** `Waited for you today` (or `in this run`, `in this session`, `in this sample`), then the
+  figure in the timer's words: `47 min · 3 waits · longest 21 min`.
+- **One row per item, oldest first.** A wait: its start and end as local times with seconds
+  (`14:02:11 → 14:23:15`, with the date when it is not today; `still waiting` while open), its
+  length, the tool mark of section 8, the node's name and `· in <root>`. Under it, `Began:` and
+  `Ended:` with the two events' texts. A cut wait ends `Ended: the dashboard stopped` (or
+  `the computer slept`) `· not counted after this`. Where `counted` is less than `ms`:
+  `8 s of this overlaps an earlier wait and is counted once`.
+- **A downtime** is a row of its own in the same list, set apart: `Dashboard not running`
+  (`Computer asleep`, `Before the dashboard's first record`), its two times and its length.
+- **Foot:** `Counted: 47 min`, the sum of the counted parts, which is the figure.
+- **With `names: false`:** the node is shown as `label(node)` and the two events as their kind and
+  the tool's name only (`Permission request · Bash`, `Tool finished · Bash`, `Prompt sent`,
+  `Turn ended`, `Interrupted`, `Session ended`), never their text. This is the Show tab's privacy
+  rule (section 4) applied to the receipt. The dialog is page, not canvas, so it is in no export.
+- Nothing else on the page becomes inspectable in 0.3.
+
+### 9.12 Honesty rules for the Show tab
+
+These bind the host, the three styles and every panel, and override sections 4 to 6 where they
+differ. They are what "every light has a reason" means in code.
+
+1. **Nothing moves without data.** Whatever moves, counts, flashes or changes on the canvas does so
+   because of the tree or one of its real events. Still decoration that claims nothing (a frame, a
+   bracket, a grid, a steady glow) is allowed. Decoration that moves by itself is not: it is tied
+   to a real quantity or made still.
+2. **Idle looks idle.** While `scene.state` is `idle`, nothing pulses, streams, spins, drifts,
+   sweeps, blinks or counts. A steady glow is fine. This holds in every power mode and for the 3D
+   panels' cameras.
+3. **Working.** While it is `working`, steady ambient motion in the centrepiece is allowed: it says
+   that something is working, which is true. A discrete signal (a pulse along a link, a flash, a
+   burst, a particle sent somewhere) happens only for a real event of that kind, at that node.
+4. **Waiting** is 9.7.
+5. **Disconnected looks broken.** While it is `offline` the host stops the animation clock, so
+   every style and panel holds still, dims the frame, and writes across the middle of the safe box:
+   `DISCONNECTED`, `NO DATA SINCE 14:02:11`, and smaller, `The dashboard server is not answering.`
+   The source label reads `DISCONNECTED`. Everything resumes when a snapshot arrives.
+6. **A replay** obeys the same rules at its own moment. The closing pulse at `finale` marks a real
+   end and stays; after it the picture is at rest.
+7. **No figure without a source.** Every number on the canvas is in "What each light means" with
+   what it counts. A panel that has nothing true to show draws its frame and label and leaves the
+   rest empty, as section 5 already says.
+
+What each owner found and changed is listed under "As audited", added to this section when the
+audit is in.
+
+### 9.13 "What each light means"
+
+`docs/what-each-light-means.md` lists every element of the Show tab: the source label, the clock,
+the headline and foot figures, the node marks and rings, each centrepiece, each panel. For each:
+what drives it, and what the tracker cannot know. `public/lights.html` shows that file in the
+app's own look, reading `/lights.md` and turning its headings, paragraphs, lists, tables, bold and
+code into HTML with a small routine of its own (no library). The Show toolbar links to `/lights`
+as `What each light means`, opened in a new tab, and the README links to the file.
+
+### 9.14 Not in this round
+
+A mascot, sound, a recap card, week figures, counts of sessions, agents, tokens or tool
+calls, any figure in money, stale or stuck detection, rebuilding missed events from the tools'
+files, new centrepieces or skins, making charts inspectable. `Interrupt` for Codex: Codex already
 reports an aborted turn in its session file (7.1).

@@ -10,7 +10,7 @@ import { loadConfig, saveConfig } from './lib/config.mjs';
 import { normalize } from './lib/normalize.mjs';
 import { dataDir as findDataDir, readPort } from './lib/paths.mjs';
 import { setupRoutes } from './lib/setup.mjs';
-import { periodStats } from './lib/stats.mjs';
+import { periodStats, waitList } from './lib/stats.mjs';
 import { createAppLookup, createTokenScanner, transcriptPath } from './lib/sources.mjs';
 import { apply, createState, nodeDetail, ownerNode, runList, runTree, snapshot } from './lib/tree.mjs';
 
@@ -176,7 +176,7 @@ function sampleRun() {
 const sampleRunId = (own, id) => (own.runs.has(id) ? id
   : [...own.runs.values()].find(r => /^r:.*:\d+$/.test(id ?? '') && id.startsWith(`r:${r.root.slice(2)}:`))?.id);
 
-async function sampleRoute(path, id, req, res) {
+async function sampleRoute(path, id, req, res, params) {
   const it = sampleRun();
   if (!it) return json(res, null);
   if (path === '/api/state') return json(res, snapshot(it.state, Date.now()));
@@ -188,11 +188,19 @@ async function sampleRoute(path, id, req, res) {
     return json(res, detail && { node: detail.node, transcript: '', events: detail.events });
   }
   if (path === '/api/stats') return json(res, periodStats(it.state, { now: Date.now(), sample: true }));
+  if (path === '/api/waits') return json(res, waitList(it.state, { ...waitScope(params, id => sampleRunId(it.state, id)), now: Date.now(), sample: true }));
   if (path === '/api/stream') return openStream(req, res, it.state, sampleStreams);
   return json(res, null);
 }
 
 // ---- requests ----
+
+// Which waits a receipt is about (SCHEMA.md 9.3): ?run=<id>, ?root=<id>, else today.
+function waitScope(params, runId = id => id) {
+  if (params.has('run')) return { scope: 'run', id: runId(params.get('run')) };
+  if (params.has('root')) return { scope: 'root', id: params.get('root') };
+  return { scope: 'today' };
+}
 
 async function route(req, res) {
   const [path, query] = req.url.split('?');
@@ -214,14 +222,17 @@ async function route(req, res) {
     const script = join(here, 'public', path.slice(1));
     return existsSync(script) ? send(res, 200, readFileSync(script), 'text/javascript') : json(res, null);
   }
-  // the cat's files and the recap card (SCHEMA.md 9.6)
-  if (/^\/(mascot\/(cat|sounds|companion)|recap)\.js$/.test(path)) {
-    const script = join(here, 'public', ...path.slice(1).split('/'));
-    return existsSync(script) ? send(res, 200, readFileSync(script), 'text/javascript') : json(res, null);
-  }
-  if (path.startsWith('/api/') && params.get('sample') === '1') return sampleRoute(path, id, req, res);
+  // the receipt, and "What each light means" (SCHEMA.md 9.6)
+  const extra = {
+    '/receipt.js': [join(here, 'public', 'receipt.js'), 'text/javascript'],
+    '/lights': [join(here, 'public', 'lights.html'), 'text/html'],
+    '/lights.md': [join(here, 'docs', 'what-each-light-means.md'), 'text/markdown'],
+  }[path];
+  if (extra) return existsSync(extra[0]) ? send(res, 200, readFileSync(extra[0]), extra[1]) : json(res, null);
+  if (path.startsWith('/api/') && params.get('sample') === '1') return sampleRoute(path, id, req, res, params);
   if (path === '/api/state') return json(res, snapshot(state, Date.now()));
   if (path === '/api/stats') return json(res, periodStats(state, { now: Date.now() }));
+  if (path === '/api/waits') return json(res, waitList(state, { ...waitScope(params), now: Date.now() }));
   if (path === '/api/runs') return json(res, runList(state));
   if (path === '/api/run') return json(res, runTree(state, id));
   if (path === '/api/run/events') return json(res, existsSync(logFile) ? await runEvents(state, readLog(), id) : null);
