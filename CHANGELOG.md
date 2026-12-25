@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0 (not released)
+
+- Being built. This entry is rewritten before the release.
+
 ## 0.2.0 (2026-12-25)
 
 - Follows OpenAI Codex as well as Claude Code, read from Codex's own session files once you turn it on.

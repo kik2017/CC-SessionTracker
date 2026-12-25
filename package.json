@@ -1,6 +1,6 @@
 {
   "name": "cc-dashboard",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Follow Claude Code and Codex sessions, subagents and workflows live on your computer. Unofficial.",
   "type": "module",
   "license": "MIT",

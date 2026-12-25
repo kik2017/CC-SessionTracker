@@ -10,6 +10,7 @@ import { loadConfig, saveConfig } from './lib/config.mjs';
 import { normalize } from './lib/normalize.mjs';
 import { dataDir as findDataDir, readPort } from './lib/paths.mjs';
 import { setupRoutes } from './lib/setup.mjs';
+import { periodStats } from './lib/stats.mjs';
 import { createAppLookup, createTokenScanner, transcriptPath } from './lib/sources.mjs';
 import { apply, createState, nodeDetail, ownerNode, runList, runTree, snapshot } from './lib/tree.mjs';
 
@@ -186,6 +187,7 @@ async function sampleRoute(path, id, req, res) {
     const detail = nodeDetail(it.state, id);
     return json(res, detail && { node: detail.node, transcript: '', events: detail.events });
   }
+  if (path === '/api/stats') return json(res, periodStats(it.state, { now: Date.now(), sample: true }));
   if (path === '/api/stream') return openStream(req, res, it.state, sampleStreams);
   return json(res, null);
 }
@@ -212,8 +214,14 @@ async function route(req, res) {
     const script = join(here, 'public', path.slice(1));
     return existsSync(script) ? send(res, 200, readFileSync(script), 'text/javascript') : json(res, null);
   }
+  // the cat's files and the recap card (SCHEMA.md 9.6)
+  if (/^\/(mascot\/(cat|sounds|companion)|recap)\.js$/.test(path)) {
+    const script = join(here, 'public', ...path.slice(1).split('/'));
+    return existsSync(script) ? send(res, 200, readFileSync(script), 'text/javascript') : json(res, null);
+  }
   if (path.startsWith('/api/') && params.get('sample') === '1') return sampleRoute(path, id, req, res);
   if (path === '/api/state') return json(res, snapshot(state, Date.now()));
+  if (path === '/api/stats') return json(res, periodStats(state, { now: Date.now() }));
   if (path === '/api/runs') return json(res, runList(state));
   if (path === '/api/run') return json(res, runTree(state, id));
   if (path === '/api/run/events') return json(res, existsSync(logFile) ? await runEvents(state, readLog(), id) : null);
