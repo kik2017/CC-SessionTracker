@@ -249,16 +249,17 @@ function column(ctx, r, top, n, side, size, wide, lead, text, rank) {
   }
 }
 
-// an agent's tag ending at x: the tag, then a swatch of its colour; a failed one has its cross first
+// an agent's tag ending at x: the tag, then its colour in the shape of its tool's mark; a failed one has its
+// cross first
 const tagRoom = (size, tagW, failed) => tagW + size * 0.9 + (failed ? size : 0);
-function agentTag(ctx, tag, failed, x, y, size, tagW) {
-  const swatch = size * 0.55;
-  ctx.fillStyle = T.agentColor(tag);
-  ctx.fillRect(x - swatch, y - swatch / 2, swatch, swatch);
+function agentTag(ctx, tag, app, failed, x, y, size, tagW) {
+  const swatch = size * 0.62;
+  T.mark(ctx, app, x - swatch / 2, y, swatch, T.agentColor(tag));
   write(ctx, tag, x - size * 0.9, y, mono(size), T.text, 'right');
   if (failed) T.glyph(ctx, 'failed', x - tagW - size * 1.4, y, size * 0.7);
 }
-const hasFailed = (hud, tag) => (hud.agents ?? NONE).some(a => a.tag === tag && a.status === 'failed');
+const agentOf = (hud, tag) => (hud.agents ?? NONE).find(a => a.tag === tag);
+const hasFailed = (hud, tag) => agentOf(hud, tag)?.status === 'failed';
 // an agent whose tag is kept longest: the focus one, and any that is working, waiting or has failed
 const busy = (hud, a) => !!a && (a === hud.focus || a.status === 'working' || a.status === 'waiting' || a.status === 'failed');
 // indices 0 .. n-1, the busy agents first and then by how much each has done
@@ -436,7 +437,7 @@ function terrain() {
       for (let i = 0; i < n; i++) project(v, -X, 0, rows[i].z, ends[i] ??= point());
       column(ctx, r, top, n, -1, size, room, i => T.alpha(T.agentColor(rows[i].tag), 0.45), (i, x, y) => {
         const row = rows[i];
-        agentTag(ctx, row.tag, row.agent?.status === 'failed', x, y, size, tagW);
+        agentTag(ctx, row.tag, row.agent?.app, row.agent?.status === 'failed', x, y, size, tagW);
       }, () => byImportance(n, i => busy(hud, rows[i].agent), i => rows[i].total));
     },
   };
@@ -585,8 +586,8 @@ function bars3d() {
       });
       for (let i = 0; i < rows.length; i++) project(v, -X, 0, rows[i].z, ends[i] ??= point());
       column(ctx, r, top, rows.length, -1, size, room, i => T.alpha(T.agentColor(rows[i].tag), 0.45),
-        (i, x, y) => agentTag(ctx, rows[i].tag, hasFailed(hud, rows[i].tag), x, y, size, tagW),
-        () => byImportance(rows.length, i => busy(hud, (hud.agents ?? NONE).find(a => a.tag === rows[i].tag)), i => rows[i].total));
+        (i, x, y) => agentTag(ctx, rows[i].tag, agentOf(hud, rows[i].tag)?.app, hasFailed(hud, rows[i].tag), x, y, size, tagW),
+        () => byImportance(rows.length, i => busy(hud, agentOf(hud, rows[i].tag)), i => rows[i].total));
     },
   };
 }
@@ -771,19 +772,14 @@ function cube() {
         ctx.fill();
         ctx.stroke();
 
-        diamond(head.x, head.y, half, half);
-        ctx.fillStyle = color;
-        ctx.fill();
-        ctx.strokeStyle = T.bg;
-        ctx.lineWidth = stroke(hud);
-        ctx.stroke();
-        spot.half = half;
-        spot.mark = Math.max(7, half * 1.25);
-        T.glyph(ctx, agent.status, head.x + half + spot.mark * 0.45, head.y - half * 0.7, spot.mark);
+        // the node itself, as in the centrepiece: its tool in the core, its state on the rim
+        T.node(ctx, agent, head.x, head.y, half * 0.85, { still: true });
+        spot.half = half * 1.38;   // out to the rim
+        spot.mark = Math.max(5.5, half * 0.8);
         if (agent === hud.focus) {
           ctx.strokeStyle = T.text;
           ctx.lineWidth = 1;
-          ctx.strokeRect(head.x - half * 1.4, head.y - half * 1.4, half * 2.8, half * 2.8);
+          ctx.strokeRect(head.x - spot.half * 1.35, head.y - spot.half * 1.35, spot.half * 2.7, spot.half * 2.7);
         }
       }
       for (let i = 0; i < EDGES.length; i++) if (corners[EDGES[i][0]].z + corners[EDGES[i][1]].z < 0) edge(ctx, hud, i);
@@ -828,9 +824,9 @@ function cube() {
         writes.length = 0;
         taken.length = 0;
         for (const { head, agent, half, mark } of order) {
-          const side = half * (agent === hud.focus ? 2.8 : 2) + 2;
+          const side = half * (agent === hud.focus ? 2.7 : 2) + 2;
           taken.push(head.x - side / 2, head.y - side / 2, side, side);
-          taken.push(head.x + half, head.y - half * 0.7 - mark / 2, mark, mark);
+          taken.push(head.x + half * 0.87 - mark / 2, head.y - half / 2 - mark / 2, mark, mark);
         }
         if (namesFirst) names();
         let all = true;
