@@ -295,6 +295,7 @@ dd.alert.failed { color: var(--red); }
     </div>
     <button id="noAlerts" type="button" title="Codex sessions show as waiting only when approval alerts are on. Open Setup." hidden></button>
     <label id="finishedBox"><input type="checkbox" id="finished"> Show finished</label>
+    <label id="idleBox"><input type="checkbox" id="idle"> Show idle</label>
     <button id="expand" type="button">Expand all</button>
     <button id="collapse" type="button">Collapse all</button>
     <button id="notify" type="button" hidden></button>
@@ -398,6 +399,7 @@ const live = newTree($('#liveTree'), new Set(store('collapsed') || []));
 const snap = newTree($('#snapTree'), new Set());
 let view = 'live';               // live | history | snapshot | show
 let showFinished = store('showFinished') !== false;
+let showIdle = store('showIdle') !== false;
 let appFilter = 'all';           // all | claude | codex
 let setup = null;                // the last reply of /api/setup, null when there is none
 let selected = null;             // node id shown in the drawer
@@ -463,11 +465,12 @@ function renderTree(tree) {
   const filter = filterFor(tree.apps);
   const fits = n => filter === 'all' || appOf(n) === filter;
   const childrenOf = id => tree.kids.get(id) || [];
-  // a finished or filtered node stays if anything beneath it is shown, so ancestor paths survive
+  // a finished, idle or filtered node stays if anything beneath it is shown, so ancestor paths survive
+  const hidden = n => tree !== snap && ((!showFinished && n.status === 'done') || (!showIdle && n.status === 'idle'));
   const mark = n => {
     let below = false;
     for (const child of childrenOf(n.id)) below = mark(child) || below;
-    const keep = below || (fits(n) && (tree === snap || showFinished || n.status !== 'done'));
+    const keep = below || (fits(n) && !hidden(n));
     if (keep) shown.add(n.id);
     return keep;
   };
@@ -675,7 +678,7 @@ function renderChrome() {
   window.Show?.setActive(view === 'show');
   $('#strip').hidden = view !== 'snapshot';
   if (snapRun) setText($('#stripText'), `HISTORICAL SNAPSHOT · read only · ${dateTime(snapRun.startedAt)}`);
-  $('#finishedBox').hidden = view !== 'live';
+  $('#finishedBox').hidden = $('#idleBox').hidden = view !== 'live';
   $('#expand').hidden = $('#collapse').hidden = !tree;
   $('#treeBox').hidden = !tree;
   live.el.hidden = view !== 'live';
@@ -688,8 +691,9 @@ function renderChrome() {
   if (view === 'live' && !live.rows.size) {
     $('#treeBox').hidden = $('#expand').hidden = $('#collapse').hidden = true;
     if (!stateNow) renderEmpty('Waiting for the server…');
-    else renderEmpty('Nothing running right now.', [
-      live.nodes.length && ['Show finished', () => $('#finished').click()],
+    else renderEmpty(live.nodes.length ? 'Nothing is active. Turn on “Show finished” or “Show idle” to see the rest.' : 'Nothing running right now.', [
+      live.nodes.length && !showFinished && ['Show finished', () => $('#finished').click()],
+      live.nodes.length && !showIdle && ['Show idle', () => $('#idle').click()],
       ['View history', () => $('#tabHistory').click()],
       // someone who left the first screen without connecting anything needs a way back to it
       setup && !connected(setup) && CCDash.openSetup && ['Connect my tools', () => CCDash.openSetup('found')],
@@ -735,7 +739,9 @@ function goTo(id) {
   saveCollapsed();
   const target = live.byId.get(id);
   if (appFilter !== appOf(target)) appFilter = 'all';
-  if (target.status === 'done') $('#finished').checked = showFinished = true;   // it would be hidden otherwise
+  // it would be hidden otherwise
+  if (target.status === 'done') $('#finished').checked = showFinished = true;
+  if (target.status === 'idle') $('#idle').checked = showIdle = true;
   renderTree(live);
   renderChrome();
   select(id);
@@ -1051,6 +1057,13 @@ function connect() {
 
 /* ---------- controls ---------- */
 
+$('#idle').checked = showIdle;
+$('#idle').onchange = e => {
+  showIdle = e.target.checked;
+  store('showIdle', showIdle);
+  renderTree(live);
+  renderChrome();
+};
 $('#finished').checked = showFinished;
 $('#finished').onchange = e => {
   showFinished = e.target.checked;
