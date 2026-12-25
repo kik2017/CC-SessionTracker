@@ -1,13 +1,17 @@
-// Local dashboard of Claude Code sessions and subagents. Contracts: SCHEMA.md.
+// Local dashboard of Claude Code and Codex sessions and their agents. Contracts: SCHEMA.md.
+import { randomBytes } from 'node:crypto';
 import { appendFileSync, createReadStream, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { createCodexSource } from './lib/codex.mjs';
+import { loadConfig, saveConfig } from './lib/config.mjs';
 import { normalize } from './lib/normalize.mjs';
 import { dataDir as findDataDir, readPort } from './lib/paths.mjs';
+import { setupRoutes } from './lib/setup.mjs';
 import { createAppLookup, createTokenScanner, transcriptPath } from './lib/sources.mjs';
-import { apply, createState, nodeDetail, runList, runTree, snapshot } from './lib/tree.mjs';
+import { apply, createState, nodeDetail, ownerNode, runList, runTree, snapshot } from './lib/tree.mjs';
 
 process.on('uncaughtException', err => console.error('survived:', err));
 process.on('unhandledRejection', err => console.error('survived:', err));
@@ -16,7 +20,9 @@ const here = dirname(fileURLToPath(import.meta.url));
 const port = readPort(process.env.CCDASH_PORT);
 const dataDir = findDataDir(here);
 const logFile = join(dataDir, 'events.jsonl');
+const sampleFile = join(here, 'sample', 'events.jsonl');
 const page = join(here, 'public', 'index.html');
+const { version } = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8'));
 const MAX_BODY = 2 * 1024 * 1024;
 
 const state = createState();
@@ -43,7 +49,38 @@ function commit(event) {
 const emit = fields => commit({ v: 1, ts: Date.now(), ...fields });
 
 const tokens = createTokenScanner(state, emit);
-const lookupParent = createAppLookup(state, emit);
+const lookupSession = createAppLookup(state, emit);
+const codex = createCodexSource({ state, emit });
+
+// ---- the dashboard's own choices ----
+
+mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+let config = { codex: false, onboarded: false, ...loadConfig(dataDir) };
+
+// CCDASH_CODEX wins over what was chosen on the page.
+function switchCodex() {
+  const forced = process.env.CCDASH_CODEX;
+  codex.setEnabled(forced === '1' || (forced !== '0' && config.codex));
+}
+
+function setConfig(patch) {
+  const chosen = {};
+  for (const key of ['codex', 'onboarded']) if (typeof patch?.[key] === 'boolean') chosen[key] = patch[key];
+  if (!Object.keys(chosen).length) return config;
+  const next = { ...config, ...chosen };
+  saveConfig(dataDir, next); // if this fails nothing has changed, and the caller hears of it
+  config = next;
+  emit({ src: 'server', ev: 'Config', ...chosen });
+  switchCodex();
+  return config;
+}
+
+// What the setup API gets. The token is made at every start and never stored or logged.
+const setupContext = {
+  port, dataDir, version, setConfig, codex, state,
+  token: randomBytes(32).toString('hex'),
+  get config() { return config; },
+};
 
 function handleHook(body) {
   let payload;
@@ -52,9 +89,17 @@ function handleHook(body) {
   if (!event) return;
   const known = state.nodes.has(`s:${event.sid}`);
   commit(event);
-  if (!known && state.nodes.has(`s:${event.sid}`)) lookupParent(event.sid);
+  if (event.app === 'codex') {
+    // the hook only says that there is something to read
+    if (['SessionStart', 'Stop'].includes(event.ev) && codex.enabled()) {
+      codex.scanNow(event.sid).catch(err => console.error('codex scan failed:', err.message));
+    }
+    return;
+  }
+  // a session can be resumed in another place than it was started in
+  if ((!known || event.ev === 'SessionStart') && state.nodes.has(`s:${event.sid}`)) lookupSession(event.sid);
   // the last message of a turn is often written just after the hook fires
-  if (['Stop', 'SubagentStop', 'SessionEnd', 'StopFailure'].includes(event.ev)) {
+  if (['Stop', 'SubagentStop', 'SessionEnd', 'StopFailure', 'Interrupt'].includes(event.ev)) {
     for (const delay of [1000, 5000]) {
       setTimeout(() => {
         if (event.aid) tokens.scan(`a:${event.aid}`);
@@ -91,7 +136,61 @@ function send(res, status, body, type = 'application/json') {
 }
 const json = (res, value) => (value ? send(res, 200, JSON.stringify(value)) : send(res, 404, '{}'));
 
-const stateMessage = () => `event: state\ndata: ${JSON.stringify(snapshot(state, Date.now()))}\n\n`;
+const stateMessage = of => `event: state\ndata: ${JSON.stringify(snapshot(of, Date.now()))}\n\n`;
+
+function openStream(req, res, of, list) {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
+  res.write(stateMessage(of));
+  list.add(res);
+  res.on('close', () => list.delete(res));
+}
+
+// ---- the sample run (SCHEMA.md 7.7): a made-up log in a state of its own, moved to end just now ----
+
+const SAMPLE_AGE = 20_000;
+const sampleStreams = new Set();
+let sampleLog = null;
+let sample = null; // { state, events, builtAt }
+
+function sampleRun() {
+  // Moving the sample changes its times and its run's id, so it stays put for a quarter of an hour while a
+  // page is watching it.
+  const keep = sampleStreams.size ? 15 * 60_000 : 60_000;
+  if (sample && Date.now() - sample.builtAt < keep) return sample;
+  if (!sampleLog) {
+    if (!existsSync(sampleFile)) return null;
+    sampleLog = readFileSync(sampleFile, 'utf8').split('\n').filter(Boolean).map(text => JSON.parse(text));
+  }
+  const builtAt = Date.now();
+  const shift = builtAt - SAMPLE_AGE - sampleLog.at(-1).ts;
+  const events = sampleLog.map(e => ({ ...e, ts: e.ts + shift, ...(e.at !== undefined && { at: e.at + shift }) }));
+  const own = createState();
+  for (const e of events) apply(own, e);
+  sample = { state: own, events, builtAt };
+  for (const res of sampleStreams) res.write(stateMessage(own));
+  return sample;
+}
+
+// A page can still hold the id the run had before the sample was moved.
+const sampleRunId = (own, id) => (own.runs.has(id) ? id
+  : [...own.runs.values()].find(r => /^r:.*:\d+$/.test(id ?? '') && id.startsWith(`r:${r.root.slice(2)}:`))?.id);
+
+async function sampleRoute(path, id, req, res) {
+  const it = sampleRun();
+  if (!it) return json(res, null);
+  if (path === '/api/state') return json(res, snapshot(it.state, Date.now()));
+  if (path === '/api/runs') return json(res, runList(it.state));
+  if (path === '/api/run') return json(res, runTree(it.state, sampleRunId(it.state, id)));
+  if (path === '/api/run/events') return json(res, await runEvents(it.state, it.events, sampleRunId(it.state, id)));
+  if (path === '/api/node') {
+    const detail = nodeDetail(it.state, id);
+    return json(res, detail && { node: detail.node, transcript: '', events: detail.events });
+  }
+  if (path === '/api/stream') return openStream(req, res, it.state, sampleStreams);
+  return json(res, null);
+}
+
+// ---- requests ----
 
 async function route(req, res) {
   const [path, query] = req.url.split('?');
@@ -99,70 +198,78 @@ async function route(req, res) {
   const local = [`127.0.0.1:${port}`, `localhost:${port}`].includes(req.headers.host);
   if (path === '/hook') return receiveHook(req, res, local && !req.headers.origin);
   if (!local) return send(res, 403, '{"error":"forbidden"}');
+  if (path.startsWith('/api/setup') && await setupRoutes(req, res, setupContext)) return;
   if (req.method !== 'GET') return send(res, 405, '{"error":"method not allowed"}');
-  const id = new URLSearchParams(query).get('id');
+  const params = new URLSearchParams(query);
+  const id = params.get('id');
 
   if (path === '/') {
     const html = existsSync(page) ? readFileSync(page) : '<p>public/index.html is missing.</p>';
     return send(res, 200, html, 'text/html');
   }
-  if (/^\/show(-[a-z-]+)?\.js$/.test(path)) { // the Show tab: its host script and one file per style
+  // the Show tab's host script and one file per style, the first-run screen and the tour
+  if (/^\/(show(-[a-z-]+)?|onboarding|tour)\.js$/.test(path)) {
     const script = join(here, 'public', path.slice(1));
     return existsSync(script) ? send(res, 200, readFileSync(script), 'text/javascript') : json(res, null);
   }
+  if (path.startsWith('/api/') && params.get('sample') === '1') return sampleRoute(path, id, req, res);
   if (path === '/api/state') return json(res, snapshot(state, Date.now()));
   if (path === '/api/runs') return json(res, runList(state));
   if (path === '/api/run') return json(res, runTree(state, id));
-  if (path === '/api/run/events') return json(res, await runEvents(id));
+  if (path === '/api/run/events') return json(res, existsSync(logFile) ? await runEvents(state, readLog(), id) : null);
   if (path === '/api/node') {
     const detail = nodeDetail(state, id);
     if (!detail) return json(res, null);
     const transcript = await transcriptPath(state, detail.stored);
     return json(res, { node: detail.node, transcript, events: detail.events });
   }
-  if (path === '/api/stream') {
-    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
-    res.write(stateMessage());
-    streams.add(res);
-    res.on('close', () => streams.delete(res));
-    return;
-  }
+  if (path === '/api/stream') return openStream(req, res, state, streams);
   return json(res, null);
 }
 
 // What really happened during one run, for the Show tab: each tool call (name only) and each rise in a
 // node's tokens, read back from the log. Nothing here can identify the work: no summaries, no names.
-function bornInRun(run, id) {
+function bornInRun(of, run, id) {
   if (id === run.root) return false;
-  const node = state.nodes.get(id) ?? run.final?.get(id);
+  const node = of.nodes.get(id) ?? run.final?.get(id);
   return id.startsWith('a:') || !!node?.fromStart;
 }
 
-async function runEvents(id) {
-  const run = state.runs.get(id);
-  if (!run || !existsSync(logFile)) return null;
+async function* readLog() {
+  for await (const line of createInterface({ input: createReadStream(logFile), crlfDelay: Infinity })) {
+    let e;
+    try { e = JSON.parse(line); } catch { continue; } // a half-written line
+    if (e) yield e;
+  }
+}
+
+async function runEvents(of, log, id) {
+  const run = of.runs.get(id);
+  if (!run) return null;
   const nodes = new Set([run.root, ...run.members]);
   const end = run.endedAt ?? Date.now();
   const events = [];
   const seen = new Map(); // node -> token total at its previous sample
-  for await (const line of createInterface({ input: createReadStream(logFile), crlfDelay: Infinity })) {
-    let e;
-    try { e = JSON.parse(line); } catch { continue; }
+  // Which events belong to the run goes by the log's own time; the moment shown is when it happened.
+  const add = (e, node, more) => events.push({ ts: Math.max(run.startedAt, e.at ?? e.ts), node, ...more });
+  for await (const e of log) {
     if (!(e.ts <= end)) continue;
-    if (e.ev === 'Tokens' && nodes.has(e.node) && e.tokens) {
+    const owner = e.ev === 'Tokens' && e.tokens && ownerNode(of, e.node);
+    if (nodes.has(owner)) {
       const t = e.tokens;
       const total = t.in + t.out + t.cw + t.cr + (e.helpers?.total ?? 0);
       const before = seen.get(e.node);
       seen.set(e.node, total);
       // A first sample is the node's whole life so far. That is this run's work only for a node born in
       // the run: a subagent, or a session we saw start. For anything older it is just a baseline.
-      const amount = before === undefined ? (bornInRun(run, e.node) ? total : 0) : total - before;
-      if (amount > 0 && e.ts >= run.startedAt) events.push({ ts: e.ts, node: e.node, type: 'tokens', amount });
+      const amount = before === undefined ? (bornInRun(of, run, owner) ? total : 0) : total - before;
+      if (amount > 0 && e.ts >= run.startedAt) add(e, owner, { type: 'tokens', amount });
     } else if (e.ev === 'PreToolUse' && e.tool?.name && e.ts >= run.startedAt) {
       const node = e.aid ? `a:${e.aid}` : `s:${e.sid}`;
-      if (nodes.has(node)) events.push({ ts: e.ts, node, type: 'tool', tool: e.tool.name.startsWith('mcp__') ? 'MCP' : e.tool.name });
+      if (nodes.has(node)) add(e, node, { type: 'tool', tool: e.tool.name.startsWith('mcp__') ? 'MCP' : e.tool.name });
     }
   }
+  events.sort((x, y) => x.ts - y.ts); // a Codex call is logged a moment after it was made
   // a very long run is thinned evenly rather than cut off
   const step = Math.ceil(events.length / 4000);
   return {
@@ -173,12 +280,9 @@ async function runEvents(id) {
 }
 
 async function replay() {
-  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   if (!existsSync(logFile)) return 0;
   let count = 0;
-  for await (const line of createInterface({ input: createReadStream(logFile), crlfDelay: Infinity })) {
-    try { reduce(JSON.parse(line)); count++; } catch { /* a half-written line */ }
-  }
+  for await (const e of readLog()) { reduce(e); count++; }
   return count;
 }
 
@@ -208,12 +312,18 @@ server.listen(port, '127.0.0.1', () => {
   endLastLine();
   emit({ src: 'server', ev: 'ServerStart' });
   reduce({ ev: 'Tick', ts: Date.now() });
+  // config.json wins over what the log says was chosen
+  const { codex: read, onboarded } = config;
+  if (read !== state.config.codex || onboarded !== state.config.onboarded) emit({ src: 'server', ev: 'Config', codex: read, onboarded });
+  switchCodex();
+  codex.start();
   console.log(`cc-dashboard http://127.0.0.1:${port}`);
   console.log(`data folder: ${dataDir}  (replayed ${replayed} events)`);
-  // recent sessions that still have no proper name or confirmed parent get one more lookup
+  // recent sessions that still have no proper name, confirmed parent or known surface get one more lookup
   for (const n of state.nodes.values()) {
     const recent = Date.now() - n.lastEventAt < 12 * 3600_000;
-    if (n.kind === 'session' && n.sid && recent && (n.rank < 2 || (n.parent && n.link !== 'confirmed'))) lookupParent(n.sid);
+    if (n.kind !== 'session' || n.app !== 'claude' || !n.sid || !recent) continue;
+    if (n.rank < 2 || !n.surface || (n.parent && n.link !== 'confirmed')) lookupSession(n.sid);
   }
 
   setInterval(() => {
@@ -224,8 +334,11 @@ server.listen(port, '127.0.0.1', () => {
     if (!dirty) return;
     dirty = false;
     if (!streams.size) return;
-    const message = stateMessage();
+    const message = stateMessage(state);
     for (const res of streams) res.write(message);
   }, 300);
-  setInterval(() => { for (const res of streams) res.write('event: ping\ndata: {}\n\n'); }, 15_000);
+  setInterval(() => {
+    if (sampleStreams.size) sampleRun(); // moves it, and says so, when it has become too old
+    for (const res of [...streams, ...sampleStreams]) res.write('event: ping\ndata: {}\n\n');
+  }, 15_000);
 });
