@@ -1,6 +1,7 @@
 // Show tab style "Neural Reactor": a white-hot core, one ring per generation, light that travels
 // when something really happens. Contract: SCHEMA.md sections 4 and 6.
-// The reactor itself is always ice. State shows at each node's end, in the status colour.
+// The reactor itself is always ice. Each node's end shows its tool in the core and its state on the rim
+// (ShowTheme.node). With a node pinned, its line back to the core is lit and the rest stands back.
 'use strict';
 (() => {
 
@@ -63,14 +64,6 @@ function glow(ctx, color, x, y, radius, alpha) {
   ctx.drawImage(sprite(color), x - radius, y - radius, radius * 2, radius * 2);
   ctx.globalAlpha = 1;
 }
-function disc(ctx, x, y, r, color, alpha = 1) {
-  ctx.globalAlpha = alpha;
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.arc(x, y, Math.max(0, r), 0, TAU);
-  ctx.fill();
-  ctx.globalAlpha = 1;
-}
 function ring(ctx, x, y, r, color, width, alpha = 1, from = 0, to = TAU) {
   ctx.globalAlpha = clamp(alpha);
   ctx.strokeStyle = color;
@@ -81,16 +74,6 @@ function ring(ctx, x, y, r, color, width, alpha = 1, from = 0, to = TAU) {
   ctx.globalAlpha = 1;
 }
 
-// A node's end: a dark collar, a thin ring in the agent's own colour, and a disc in its status colour
-// with the status glyph cut into it, so status never rests on colour alone.
-function endpoint(ctx, status, own, x, y, r, width, alpha = 1) {
-  disc(ctx, x, y, r * 1.55, T.bg, 0.9 * alpha);
-  ring(ctx, x, y, r * 1.55, own || T.silver, width, alpha);
-  disc(ctx, x, y, r, T.status[status] || T.status.idle, alpha);
-  ctx.globalAlpha = alpha;
-  T.glyph(ctx, status, x, y, r * 1.2, T.bg);
-  ctx.globalAlpha = 1;
-}
 // the core's bright ball, drawn once
 let pearl = null;
 function pearlSprite() {
@@ -344,12 +327,14 @@ function create() {
     const c = curve(node);
     const status = node.status;
     // links are ice; the status only sets how brightly
-    const strength = { working: 1, waiting: 0.74, failed: 0.56, done: 0.56 + boost * 0.4, idle: 0.36 }[status] ?? 0;
+    const own = { working: 1, waiting: 0.74, failed: 0.56, done: 0.56 + boost * 0.4, idle: 0.36 }[status] ?? 0;
+    const lit = node.lit || 0, back = 1 - 0.72 * (node.dim || 0);
+    const strength = (own + (1 - own) * lit) * back;
     const deep = node.depth > 1 ? 0.88 : 1;
-    const wide = 5 * u * deep, thin = 2.2 * u * deep;
+    const wide = 5 * u * deep * (1 + 0.5 * lit), thin = 2.2 * u * deep * (1 + 0.7 * lit);
     const fadeIn = reduced ? clamp(age / GROW) : 1;
 
-    ctx.globalAlpha = 0.34 * fadeIn;
+    ctx.globalAlpha = 0.34 * fadeIn * back;
     ctx.fillStyle = T.iceDeep;
     band(ctx, c, grown, wide, thin);
     ctx.fill();
@@ -373,8 +358,8 @@ function create() {
       ctx.globalAlpha = strength * fadeIn;
       band(ctx, c, grown, wide * 0.6, thin);
       lay();
-      if (status === 'working' || boost > 0) {
-        ctx.globalAlpha *= 0.3;
+      if (status === 'working' || boost > 0 || lit > 0) {
+        ctx.globalAlpha *= 0.3 + 0.25 * lit;
         band(ctx, c, grown, wide * 2.2, thin * 3);
         lay();
       }
@@ -432,7 +417,7 @@ function create() {
     const base = (node.depth === 1 ? 0.0135 : node.depth === 2 ? 0.0108 : 0.0093) * clamp(1.12 - scene.nodes.length / 130, 0.72, 1);
     const r = base * H * s.k * grow;
     const { x, y } = s;
-    const light = s.light;
+    const light = s.light * (1 - 0.68 * (node.dim || 0));
     const changed = s.statusAt === undefined ? Infinity : time - s.statusAt;
     // until the change is due to be shown, a node that just appeared still looks busy
     const status = changed < 0 ? 'working' : node.status;
@@ -459,14 +444,7 @@ function create() {
       glow(ctx, hue, x, y, r * (flash ? 8.5 : 4.2), flash ? 1 : 0.45 * light);
     }
     ctx.globalCompositeOperation = 'source-over';
-    endpoint(ctx, status, node.color, x, y, size, Math.max(1, 1.5 * u * s.k), status === 'idle' ? 0.85 * light : light);
-    // the two states that want a person keep an outer broken ring as well
-    if (status === 'waiting') {
-      ring(ctx, x, y, size * 2.05, hue, 2.2 * u * s.k, light, -Math.PI / 2 + 0.55, Math.PI * 1.5 - 0.55);
-    } else if (status === 'failed') {
-      ring(ctx, x, y, size * 2.05, hue, 2 * u * s.k, light, -0.35, 2.35);
-      ring(ctx, x, y, size * 2.05, hue, 2 * u * s.k, light, 2.95, 5.45);
-    }
+    T.node(ctx, { app: node.app, status }, x, y, size, { time, still: reduced, alpha: status === 'idle' ? 0.85 * light : light });
 
     if (node.kind === 'workflow') ring(ctx, x, y, size * 2.45, T.ice, u, 0.45 * grow);
 
@@ -560,12 +538,12 @@ function create() {
     if (!root) return;
     const hue = T.status[status] || T.status.idle;
     if (status === 'waiting') {
-      ring(ctx, cx, cy, r * 1.6, hue, 2.6 * u, 1, -Math.PI / 2 + 0.45, Math.PI * 1.5 - 0.45);
+      ring(ctx, cx, cy, r * 1.6, hue, 2.6 * u, reduced ? 1 : 0.7 + 0.3 * Math.sin(time * TAU / 2.8), -Math.PI / 2 + 0.45, Math.PI * 1.5 - 0.45);
     } else if (status === 'failed') {
       ring(ctx, cx, cy, r * 1.6, hue, 2.6 * u, 1, -0.35, 2.35);
       ring(ctx, cx, cy, r * 1.6, hue, 2.6 * u, 1, 2.95, 5.45);
     }
-    endpoint(ctx, status, root.color, cx, cy + r * 1.6, r * 0.38, Math.max(1, 1.5 * u));
+    T.node(ctx, root, cx, cy + r * 1.6, r * 0.42, { time, still: reduced });
   }
 
   // tool names that appear for a moment, and real names when the viewer asked for them
