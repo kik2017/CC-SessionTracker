@@ -689,6 +689,7 @@ async function loadRuns() {
 // The page went over to the sample run, or back: nothing of the other one stays on screen.
 function changeSource() {
   stopRecording();
+  rootNumber.clear();   // the other source counts its sessions from one
   runs = [];
   runsLoaded = false;
   if (nodesAreSample !== sampleOn()) { liveNodes = []; hasData = false; }   // the page may have sent the new ones already
@@ -1289,6 +1290,22 @@ function drawHud(w, h, safe, totals) {
   line(bottom, cx, safe.y + safe.h * 0.952, width);
 }
 
+// Who made this: part of the picture, so it is in saved images, clips and full screen too. It says nothing about
+// the session. It keeps to the outer 16 units of the style's canvas, where no style puts a node: along the foot,
+// or, where the gauges stand there, along the top of the stage, ending before the globe's edge.
+const CREDIT = 'CC-SESSIONTRACKER · © 2026 @WAITINGONTHECAT · MIT';
+function credit(w, h, u, rects) {
+  const stage = rects?.stage ?? { x: 0, y: 0, w, h }, high = !!rects && portrait;
+  const px = high ? 8 * u : Math.max(7, Math.min(Math.max(9, (portrait ? 10 : 12) * u), stage.w * 0.37 / (CREDIT.length * 0.6)));
+  ctx.save();
+  ctx.font = `400 ${px}px ${MONO}`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = T.text3;
+  ctx.fillText(CREDIT, stage.x + (high ? 8 : rects ? 22 : 14) * u, high ? stage.y + 13 * u : stage.y + stage.h - (rects ? 5 : 8) * u);
+  ctx.restore();
+}
+
 /* ---------- drawing ---------- */
 
 // Canvas size in CSS pixels, and how many canvas pixels each one gets.
@@ -1452,6 +1469,7 @@ function draw(dt, now) {
     layers.clear();
     tokensAt = null;
     drawHud(w, h, safe, totals);
+    credit(w, h, u, null);
     return placeCounter();
   }
   if (!tree.root) {
@@ -1460,6 +1478,7 @@ function draw(dt, now) {
     ctx.restore();
   }
   drawPanels(hud, w, h, now, power);
+  credit(w, h, u, rects);
   tokensAt = tree.root ? panels.get('top')?.tokensAt ?? null : null;
   placeCounter();
 }
@@ -1559,9 +1578,30 @@ function stopRecording() {
 
 /* ---------- who is waiting for the viewer ---------- */
 
-// The strip between the toolbar and the picture. It is the one place on this tab that shows names unasked,
-// so it is part of the page and never of the picture: not on the canvas, so in no saved image or clip; not in
-// full screen, where only the picture is shown; and away altogether in Clean, in a replay and while recording.
+// What this tab calls a live node: its name if the viewer asked for names, else its session's number in the
+// picker with its tag in the roster. In a tree that is not on screen, the tag it would get there.
+const numberOf = id => {
+  if (!rootNumber.has(id)) rootNumber.set(id, rootNumber.size + 1);
+  return rootNumber.get(id);
+};
+function calledAs(n, roots) {
+  if (names) return n.name || 'unnamed';
+  let root = roots.find(r => r.id === n.id), list = null;
+  for (let i = 0; !root && i < roots.length; i++) {
+    list = subtree(roots[i].id, liveNodes);
+    if (list.includes(n)) root = roots[i];
+  }
+  const session = 'session ' + numberOf(root.id);
+  if (root === n) return session;
+  const sn = tree.byData.get(n.id);
+  const tag = tree.info.get(sn)?.agent?.tag
+    ?? 'A-' + String(list.filter(d => d !== root).sort((a, b) => a.startedAt - b.startedAt).indexOf(n) + 1).padStart(2, '0');
+  return `${session} · ${tag}`;
+}
+
+// The strip between the toolbar and the picture. It is part of the page and never of the picture: not on the
+// canvas, so in no saved image or clip; not in full screen, where only the picture is shown; and away altogether
+// in Clean, in a replay and while recording. Like the rest of the tab it shows names only when asked to.
 let attentionKey = '';
 function renderAttention() {
   if (!ui) return;
@@ -1569,14 +1609,16 @@ function renderAttention() {
   const waiting = shown ? liveNodes.filter(n => n.status === 'waiting') : [];
   const from = n => n.waitingSince ?? n.lastEventAt;
   waiting.sort((a, b) => from(a) - from(b));
-  const key = JSON.stringify(waiting.map(n => [n.id, n.name, n.app]));
+  const roots = waiting.length ? liveRoots().map(r => r.node) : [];
+  const called = waiting.map(n => calledAs(n, roots));
+  const key = JSON.stringify(waiting.map((n, i) => [n.id, called[i], n.app]));
   if (key !== attentionKey) {   // otherwise the buttons stay, and with them the keyboard's place
     attentionKey = key;
-    ui.waits = waiting.map(n => {
+    ui.waits = waiting.map((n, i) => {
       const app = appOf(n), age = element('span', { className: 'age' });
       const go = button('', () => window.CCDash?.focusNode?.(n.id));
-      go.title = `${n.name} (${app === 'codex' ? 'Codex' : 'Claude'}): find this session`;
-      go.append(element('i', { className: 'app ' + app }), element('span', { className: 'who', textContent: n.name }), age);
+      go.title = `${called[i]} (${app === 'codex' ? 'Codex' : 'Claude'}): find this session`;
+      go.append(element('i', { className: 'app ' + app }), element('span', { className: 'who', textContent: called[i] }), age);
       return { go, age };
     });
     ui.attention.replaceChildren(element('strong', { textContent: waiting.length === 1 ? 'Waiting for you' : `${waiting.length} waiting for you` }), ...ui.waits.map(w => w.go));
@@ -1758,8 +1800,7 @@ function renderPicker() {
   const option = ([value, textContent]) => element('option', { value, textContent });
   const agents = n => `${n} ${n === 1 ? 'node' : 'nodes'}`;
   const live = liveRoots().map(({ node, count }) => {
-    if (!rootNumber.has(node.id)) rootNumber.set(node.id, rootNumber.size + 1);
-    return ['live:' + node.id, `Live · ${names ? clip(node.name, 40) : 'session ' + rootNumber.get(node.id)} · ${agents(count)}`];
+    return ['live:' + node.id, `Live · ${names ? clip(node.name, 40) : 'session ' + numberOf(node.id)} · ${agents(count)}`];
   });
   const past = runs.filter(r => !r.open).map(r => {
     const when = new Date(r.startedAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -1809,6 +1850,7 @@ function setNames(on) {
   names = on;
   for (const sn of tree.list) sn.label = labelOf(sn);
   renderPicker();
+  renderAttention();
 }
 
 function setFrame(tall) {
