@@ -1,0 +1,530 @@
+// More than one tool in the tree (SCHEMA.md section 7): Codex threads and hooks, where a session runs, the
+// dashboard's choices, and the sample run. Everything is made up and lives in throwaway folders.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import { createServer, request } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { after, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { codexTool, normalize } from '../lib/normalize.mjs';
+import { createAppLookup, createTokenScanner, transcriptPath } from '../lib/sources.mjs';
+import { apply, claudeSurface, createState, nodeDetail, ownerNode, runList, runTree, snapshot } from '../lib/tree.mjs';
+
+const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const temps = [];
+const temp = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc multi '));
+  temps.push(dir);
+  return dir;
+};
+after(() => temps.forEach(dir => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })));
+
+const T0 = 1_800_000_000_000;
+const CLAUDE = '11111111-aaaa-4bbb-8ccc-000000000001';
+const [X1, X2, X3, X4] = [1, 2, 3, 4].map(n => `019a0000-0000-7000-8000-00000000000${n}`);
+
+function world() {
+  const state = createState();
+  const log = [];
+  const push = e => { log.push(e); apply(state, e); return e; };
+  let ord = 0;
+  return {
+    state, log, push,
+    claude: (at, ev, extra = {}) => push(normalize({ hook_event_name: ev, session_id: CLAUDE, cwd: 'C:\\demo', ...extra }, T0 + at * 1000)),
+    // an event read from a session file: it happened at `at` and was logged `late` seconds after
+    codex: (at, sid, ev, extra = {}, late = 1) => push({
+      v: 1, ts: T0 + (at + late) * 1000, at: T0 + at * 1000, src: 'codex', app: 'codex', ev, sid, ord: ord++, ...extra,
+    }),
+    codexHook: (at, sid, ev, extra = {}) => push(normalize({
+      _app: 'codex', hook_event_name: ev, session_id: X1, transcript_path: `/x/sessions/2026/12/25/rollout-2026-12-25T10-00-00-${sid}.jsonl`, ...extra,
+    }, T0 + at * 1000)),
+    tick: at => apply(state, { ev: 'Tick', ts: T0 + at * 1000 }),
+    node: sid => state.nodes.get(`s:${sid}`),
+    snap: (at = 100) => snapshot(state, T0 + at * 1000),
+  };
+}
+const usage = (n, more = {}) => ({ tokens: { in: n, out: 0, cw: 0, cr: 0, msgs: 1 }, ...more });
+const shell = (id, summary = 'ls') => ({ tool: { name: 'Shell', id, summary } });
+const bash = (id, command) => ({ tool_name: 'Bash', tool_use_id: id, tool_input: { command } });
+
+// ---- old logs ----
+
+test('a log written by 0.1 gives the tree it always gave, with only the new fields added', () => {
+  const { events, now, expected } = JSON.parse(fs.readFileSync(path.join(root, 'test', 'fixtures', 'log-0.1.json'), 'utf8'));
+  const state = createState();
+  for (const e of events) apply(state, e);
+  apply(state, { ev: 'Tick', ts: now });
+  const got = JSON.parse(JSON.stringify({
+    snapshot: snapshot(state, now), runs: runList(state), trees: [...state.runs.keys()].map(id => runTree(state, id)),
+    details: [...state.nodes.keys()].map(id => nodeDetail(state, id)).map(({ node, events: list }) => ({ id: node.id, events: list })),
+  }));
+  const strip = value => {
+    if (Array.isArray(value)) return value.map(strip);
+    if (!value || typeof value !== 'object') return value;
+    const { app, surface, apps, ...rest } = value;
+    if (app !== undefined) assert.deepEqual([app, surface], ['claude', '']);
+    if (apps !== undefined) assert.deepEqual(apps, ['claude']);
+    return Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, strip(v)]));
+  };
+  assert.ok(got.snapshot.nodes.length > 5 && got.snapshot.nodes.every(n => n.app === 'claude'));
+  assert.deepEqual(strip(got), expected);
+});
+
+// ---- Codex threads ----
+
+test('a root Codex thread is a session: working in a turn, idle after it, never done', () => {
+  const w = world();
+  w.codex(0, X1, 'SessionStart', { cwd: 'C:\\demo', surface: 'desktop' });
+  const n = w.node(X1);
+  assert.deepEqual([n.kind, n.app, n.surface, n.status, n.parent], ['session', 'codex', 'desktop', 'idle', null]);
+  w.codex(1, X1, 'TurnStart', { model: 'gpt-x', effort: 'high' });
+  assert.deepEqual([n.status, n.model, n.effort], ['working', 'gpt-x', 'high']);
+  w.codex(2, X1, 'UserPromptSubmit', { prompt: 'tidy the tests' });
+  assert.equal(n.name, 'tidy the tests');
+  w.codex(3, X1, 'PreToolUse', shell('c1', 'npm test'));
+  assert.equal(n.tool.summary, 'npm test');
+  w.codex(4, X1, 'PostToolUse', shell('c1'));
+  assert.equal(n.tool, null);
+  w.codex(5, X1, 'Stop');
+  assert.deepEqual([n.status, n.endedAt], ['idle', null]);
+  w.codex(6, X1, 'TurnStart');
+  w.codex(7, X1, 'Stop', { abort: 'interrupted' });
+  assert.equal(n.status, 'idle');
+  assert.equal(nodeDetail(w.state, `s:${X1}`).events[0].text, 'interrupted');
+  w.codex(8, X1, 'StopFailure', { fail: { error: 'quota' } });
+  assert.deepEqual([n.status, n.detail], ['failed', 'quota']);
+  w.codex(9, X1, 'TurnStart');
+  assert.equal(n.status, 'working');
+});
+
+for (const order of ['before', 'after']) {
+  test(`a spawned thread hangs under its parent when it arrives ${order} it`, () => {
+    const w = world();
+    const parent = () => { w.codex(0, X1, 'SessionStart', { surface: 'desktop' }); w.codex(0, X1, 'TurnStart'); };
+    const child = () => { w.codex(1, X2, 'SessionStart', { parentSid: X1, nick: 'scout' }); w.codex(1, X2, 'TurnStart'); };
+    if (order === 'after') { parent(); child(); } else { child(); assert.equal(w.node(X2).parent, null); parent(); }
+    const n = w.node(X2);
+    assert.deepEqual([n.id, n.kind, n.parent, n.link, n.name, n.agentType, n.app, n.surface, n.status],
+      [`s:${X2}`, 'subagent', `s:${X1}`, 'confirmed', 'scout', 'scout', 'codex', 'desktop', 'working']);
+    assert.equal(runList(w.state).length, 1, 'the root opened one run');
+    assert.deepEqual(runList(w.state)[0].apps, ['codex']);
+    w.codex(5, X2, 'Stop');
+    assert.deepEqual([n.status, n.endedAt], ['done', T0 + 5000]);
+    w.codex(6, X2, 'PostToolUse', shell('late'));
+    assert.equal(n.status, 'done');
+    w.codex(7, X2, 'TurnStart');
+    assert.deepEqual([n.status, n.endedAt], ['working', null], 'a later turn revives it');
+    w.codex(8, X2, 'StopFailure', { fail: { error: 'boom' } });
+    assert.deepEqual([n.status, n.detail], ['failed', 'boom']);
+  });
+}
+
+test('a chain that arrives from the bottom up ends as one tree and one run', () => {
+  const w = world();
+  w.codex(0, X3, 'SessionStart', { parentSid: X2, nick: 'leaf' });
+  w.codex(1, X2, 'SessionStart', { parentSid: X1, nick: 'branch' });
+  w.codex(2, X1, 'SessionStart', {});
+  assert.deepEqual([w.node(X3).parent, w.node(X2).parent, w.node(X1).parent], [`s:${X2}`, `s:${X1}`, null]);
+  const runs = runList(w.state);
+  assert.deepEqual([runs.length, runs[0].root, runs[0].nodes], [1, `s:${X1}`, 3]);
+});
+
+test('a thread naming itself or its own child as parent does no harm', () => {
+  const w = world();
+  w.codex(0, X1, 'SessionStart', { parentSid: X1 });
+  w.codex(1, X2, 'SessionStart', { parentSid: X3 });
+  w.codex(2, X3, 'SessionStart', { parentSid: X2 });
+  assert.equal(w.snap().nodes.length, 3);
+});
+
+test('a spawned thread without a nickname is named by its prompt, else "agent"; a title names a root', () => {
+  const w = world();
+  w.codex(0, X1, 'SessionStart');
+  w.codex(1, X2, 'SessionStart', { parentSid: X1 });
+  assert.equal(w.node(X2).name, 'agent');
+  w.codex(2, X2, 'UserPromptSubmit', { prompt: 'count the files' });
+  assert.equal(w.node(X2).name, 'count the files');
+  w.codex(3, X1, 'UserPromptSubmit', { prompt: 'first prompt' });
+  w.codex(4, X1, 'AppId', { title: 'A title' });
+  w.codex(5, X1, 'AppId', { title: 'A better title' });
+  assert.equal(w.node(X1).name, 'A better title');
+  w.codex(6, X3, 'SessionStart', { parentSid: X1, nick: 'scout' });
+  w.codex(7, X3, 'AppId', { title: 'generated' });
+  assert.equal(w.node(X3).name, 'scout');
+  w.codex(8, X4, 'AppId', { title: 'not seen yet' });
+  assert.equal(w.node(X4), undefined);
+});
+
+test('a plumbing thread makes no node and its tokens count as the helpers of the thread it works for', () => {
+  const w = world();
+  const guardian = { parentSid: X1, helper: 'guardian_review' };
+  w.codex(0, X2, 'SessionStart', guardian);
+  w.codex(1, X2, 'Tokens', { node: `s:${X2}`, ...usage(30) }); // before its parent is known
+  w.codex(2, X1, 'SessionStart');
+  assert.equal(w.node(X2), undefined);
+  const figure = () => w.snap().nodes.find(n => n.id === `s:${X1}`).tokens;
+  assert.deepEqual([figure().total, figure().helpers], [30, 30]);
+  w.codex(3, X1, 'Tokens', { node: `s:${X1}`, ...usage(100) });
+  w.codex(4, X2, 'Tokens', { node: `s:${X2}`, ...usage(50) });
+  w.codex(5, X3, 'SessionStart', { parentSid: X1, helper: 'review' });
+  w.codex(6, X3, 'Tokens', { node: `s:${X3}`, ...usage(5) });
+  for (const ev of ['TurnStart', 'PreToolUse', 'Stop']) w.codex(7, X2, ev, ev === 'PreToolUse' ? shell('c') : {});
+  assert.deepEqual([figure().total, figure().helpers, w.snap().nodes.length], [155, 55, 1]);
+  assert.equal(w.node(X1).status, 'idle', 'what plumbing does is not the thread\'s doing');
+  assert.equal(ownerNode(w.state, `s:${X2}`), `s:${X1}`);
+  // memory consolidation can have no parent at all
+  w.codex(8, X4, 'SessionStart', { helper: 'memory_consolidation' });
+  w.codex(9, X4, 'Tokens', { node: `s:${X4}`, ...usage(5) });
+  assert.equal(w.snap().nodes.length, 1);
+});
+
+test('the highest ordinal of every thread is kept, plumbing included, also by replay', () => {
+  const w = world();
+  w.codex(0, X1, 'SessionStart', { ord: 0 });
+  w.codex(1, X1, 'TurnStart', { ord: 7 });
+  w.codex(2, X1, 'AppId', { title: 't', ord: undefined });
+  w.push({ v: 1, ts: T0 + 3000, src: 'codex', app: 'codex', ev: 'Tokens', node: `s:${X1}`, ord: 9, ...usage(1) });
+  w.codex(4, X1, 'Stop', { ord: 8 });
+  w.codex(5, X2, 'SessionStart', { parentSid: X1, helper: 'review', ord: 3 });
+  w.codexHook(6, X3, 'PermissionRequest', { tool_name: 'Bash' });
+  const expected = [[X1, { ord: 9 }], [X2, { ord: 3 }]];
+  assert.deepEqual([...w.state.codex], expected);
+  const again = createState();
+  for (const e of JSON.parse(JSON.stringify(w.log))) apply(again, e);
+  assert.deepEqual([...again.codex], expected);
+  assert.deepEqual(snapshot(again, T0), snapshot(w.state, T0));
+});
+
+test('nodes show when things happened, runs go by when they were logged', () => {
+  const w = world();
+  const late = 3600; // imported an hour after the fact
+  w.codex(0, X1, 'SessionStart', {}, late);
+  w.codex(10, X1, 'PreToolUse', shell('c1'), late);
+  w.codex(20, X2, 'SessionStart', { parentSid: X1 }, late);
+  w.codex(30, X2, 'Stop', {}, late);
+  const [a, b] = [w.node(X1), w.node(X2)];
+  assert.deepEqual([a.startedAt, a.lastEventAt, a.tool.since], [T0, T0 + 10_000, T0 + 10_000]);
+  assert.deepEqual([b.startedAt, b.endedAt, b.lastEventAt], [T0 + 20_000, T0 + 30_000, T0 + 30_000]);
+  assert.equal(nodeDetail(w.state, `s:${X2}`).events[0].ts, T0 + 30_000);
+  assert.equal(runList(w.state)[0].startedAt, T0 + (20 + late) * 1000);
+  w.codex(40, X1, 'Stop', {}, late);
+  w.tick(40 + late + 89);
+  assert.equal(runList(w.state)[0].open, true);
+  w.tick(40 + late + 91);
+  assert.deepEqual([runList(w.state)[0].open, runList(w.state)[0].endedAt], [false, T0 + (40 + late) * 1000]);
+});
+
+// ---- waiting ----
+
+test('only an approval hook makes a Codex thread wait, and reading its file does not end that too early', () => {
+  const w = world();
+  w.codex(0, X1, 'SessionStart');
+  w.codex(1, X1, 'TurnStart');
+  w.codexHook(10, X1, 'PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'npm publish' } });
+  const n = w.node(X1);
+  assert.deepEqual([n.status, n.detail, n.waitingSince], ['waiting', 'permission_prompt: Shell', T0 + 10_000]);
+  // read after the hook, but older than it
+  w.codex(8, X1, 'PostToolUse', shell('c0'), 3);
+  w.codex(9, X1, 'PreToolUse', shell('c1', 'npm publish'), 3);
+  assert.deepEqual([n.status, n.tool.summary], ['waiting', 'npm publish']);
+  w.codex(11, X1, 'PreToolUse', shell('c1', 'npm publish'), 3);
+  assert.equal(n.status, 'waiting', 'a call read later does not clear it');
+  w.codex(20, X1, 'PostToolUse', shell('c1'));
+  assert.deepEqual([n.status, n.waitingSince], ['working', null]);
+  for (const [ev, status] of [['PostToolUseFailure', 'working'], ['Stop', 'idle'], ['TurnStart', 'working'], ['UserPromptSubmit', 'working']]) {
+    w.codexHook(30, X1, 'PermissionRequest', { tool_name: 'apply_patch' });
+    assert.equal(n.status, 'waiting');
+    w.codex(31, X1, ev, ev.startsWith('Post') ? shell('c2') : {});
+    assert.equal(n.status, status, ev);
+  }
+});
+
+test('other Codex hooks change nothing, except that a finished turn waits for nobody', () => {
+  const w = world();
+  w.codexHook(0, X2, 'SessionStart', { source: 'startup' });
+  w.codexHook(1, X2, 'Stop');
+  assert.equal(w.state.nodes.size, 0);
+  w.codexHook(2, X2, 'PermissionRequest', { tool_name: 'Bash' });
+  assert.deepEqual([w.node(X2).app, w.node(X2).status], ['codex', 'waiting']);
+  w.codexHook(3, X2, 'Stop');
+  assert.equal(w.node(X2).status, 'idle', 'also when the session files are not read');
+});
+
+test('a thread first heard of through an approval still finds its place, or its absence, in the tree', () => {
+  const w = world();
+  w.codex(0, X1, 'SessionStart');
+  w.codexHook(5, X2, 'PermissionRequest', { tool_name: 'Bash' });
+  w.codex(3, X2, 'SessionStart', { parentSid: X1, nick: 'scout' }, 4);
+  w.codex(4, X2, 'TurnStart', {}, 4);
+  const n = w.node(X2);
+  assert.deepEqual([n.kind, n.parent, n.name, n.startedAt, n.status], ['subagent', `s:${X1}`, 'scout', T0 + 3000, 'waiting']);
+  w.codexHook(9, X3, 'PermissionRequest', { tool_name: 'Bash' });
+  w.codex(9, X3, 'SessionStart', { parentSid: X1, helper: 'guardian_review' });
+  assert.equal(w.node(X3), undefined);
+  assert.equal(w.snap().nodes.length, 2);
+});
+
+// ---- Claude calling Codex ----
+
+function plugin(at, { cwd = 'C:\\demo', call = 'node codex-companion.mjs task x', who = {}, surface = 'plugin' } = {}) {
+  const w = world();
+  w.claude(0, 'UserPromptSubmit', { prompt: 'work' });
+  w.claude(1, 'SubagentStart', { agent_id: 'a1', agent_type: 'Explore' });
+  w.claude(10, 'PreToolUse', bash('t1', call));
+  w.claude(12, 'PreToolUse', { ...who, ...bash('t2', call) });
+  w.codex(at, X1, 'SessionStart', { cwd, surface });
+  return w;
+}
+
+test('a thread started by the plugin hangs under the Claude node whose shell call came last before it', () => {
+  let w = plugin(15);
+  assert.deepEqual([w.node(X1).parent, w.node(X1).link, w.node(X1).kind], [`s:${CLAUDE}`, 'inferred', 'session']);
+  assert.deepEqual(runList(w.state)[0].apps, ['claude', 'codex']);
+  w = plugin(15, { who: { agent_id: 'a1', agent_type: 'Explore' } });
+  assert.equal(w.node(X1).parent, 'a:a1');
+  assert.equal(plugin(41, {}).node(X1).link, 'inferred', '29 s after the call');
+  assert.equal(plugin(15, { cwd: 'c:/demo/' }).node(X1).link, 'inferred', 'the same folder written differently');
+  assert.equal(plugin(15, { cwd: undefined }).node(X1).link, 'inferred', 'an unknown folder does not rule it out');
+});
+
+test('without such a call the thread stays a root', () => {
+  for (const [why, w] of Object.entries({
+    'too long ago': plugin(43),
+    'before the call': plugin(9),
+    'another folder': plugin(15, { cwd: 'C:\\other' }),
+    'no mention of codex': plugin(15, { call: 'npm test' }),
+    'not from the plugin': plugin(15, { surface: 'cli' }),
+  })) assert.deepEqual([w.node(X1).parent, w.node(X1).link], [null, 'none'], why);
+});
+
+// ---- surfaces and choices ----
+
+test('entrypoints map to surfaces', () => {
+  const pairs = { cli: 'cli', 'claude-desktop': 'desktop', 'claude-vscode': 'vscode', 'sdk-ts': 'sdk', sdk: 'sdk', 'my-JetBrains-ide': 'jetbrains', 'Something-Else-That-Is-Very-Long': 'something-else-that-is-v' };
+  for (const [entrypoint, surface] of Object.entries(pairs)) assert.equal(claudeSurface(entrypoint), surface);
+  for (const odd of [undefined, null, 7, {}, '']) assert.equal(claudeSurface(odd), '');
+});
+
+test('a surface reaches the agents already there and those that come later, but not other sessions', () => {
+  const w = world();
+  const place = (at, entrypoint) => w.push({ v: 1, ts: T0 + at * 1000, src: 'appfiles', ev: 'Surface', sid: CLAUDE, entrypoint });
+  w.claude(0, 'UserPromptSubmit', { prompt: 'x' });
+  w.claude(1, 'SubagentStart', { agent_id: 'a1', agent_type: 'Explore' });
+  w.claude(1, 'PostToolUse', { tool_name: 'Workflow', tool_use_id: 't', tool_input: {}, tool_response: { runId: 'wf1', workflowName: 'w' } });
+  w.push({ v: 1, ts: T0 + 1500, src: 'hook', ev: 'SessionStart', sid: 'kid' });
+  w.push({ v: 1, ts: T0 + 1600, src: 'appfiles', ev: 'Link', sid: 'kid', parentSid: CLAUDE });
+  place(2, 'cli');
+  w.claude(3, 'SubagentStart', { agent_id: 'a2', agent_type: 'Explore' });
+  place(4, 'claude-desktop'); // resumed in the app
+  w.claude(5, 'SubagentStart', { agent_id: 'a3', agent_type: 'Explore' });
+  const surfaces = Object.fromEntries(w.snap().nodes.map(n => [n.id, n.surface]));
+  assert.deepEqual(surfaces, { [`s:${CLAUDE}`]: 'desktop', 'a:a1': 'cli', 'w:wf1': 'cli', 's:kid': '', 'a:a2': 'cli', 'a:a3': 'desktop' });
+  apply(w.state, { ts: T0 + 6000, ev: 'Surface', sid: 'nobody', surface: 'cli' });
+  assert.equal(w.node('nobody'), undefined);
+});
+
+test('Config changes the choices and makes no node', () => {
+  const w = world();
+  assert.deepEqual(w.state.config, { codex: false, onboarded: false });
+  w.push({ v: 1, ts: T0, src: 'server', ev: 'Config', codex: true });
+  w.push({ v: 1, ts: T0, src: 'server', ev: 'Config', onboarded: true, codex: 'yes', other: true });
+  assert.deepEqual(w.state.config, { codex: true, onboarded: true });
+  assert.equal(w.state.nodes.size, 0);
+});
+
+test('Esc ends a Claude turn: Interrupt makes the session idle, waiting or not', () => {
+  const w = world();
+  w.claude(0, 'UserPromptSubmit', { prompt: 'x' });
+  w.claude(1, 'PermissionRequest', bash('t', 'ls'));
+  w.claude(2, 'Interrupt', { source: 'user', reason: 'permission_denied' });
+  assert.deepEqual([w.node(CLAUDE).status, w.node(CLAUDE).tool], ['idle', null]);
+  assert.equal(nodeDetail(w.state, `s:${CLAUDE}`).events[0].text, 'permission_denied');
+});
+
+// Runs the lookup over made-up session files and gives what it reported.
+async function lookedUp(rows, env = {}) {
+  const claude = temp();
+  fs.mkdirSync(path.join(claude, 'sessions'));
+  rows.forEach((row, i) => fs.writeFileSync(path.join(claude, 'sessions', `${1000 + i}.json`), JSON.stringify(row)));
+  const w = world();
+  w.claude(0, 'UserPromptSubmit', { prompt: 'x' });
+  const got = [];
+  const emit = e => { got.push(e); apply(w.state, { v: 1, ts: T0 + 1000, ...e }); };
+  const lookup = createAppLookup(w.state, emit, { env: { CLAUDE_CONFIG_DIR: claude, CCDASH_APP_SESSIONS: temp(), ...env }, delays: [0, 40, 80] });
+  lookup(CLAUDE);
+  await new Promise(resolve => setTimeout(resolve, 300));
+  return { got, node: w.node(CLAUDE) };
+}
+
+test('the surface is read from Claude Code\'s session file and reported once', async () => {
+  const row = { pid: 1, sessionId: CLAUDE, entrypoint: 'claude-vscode', kind: 'interactive' };
+  const { got, node } = await lookedUp([{ sessionId: 'other', entrypoint: 'cli' }, row]);
+  assert.deepEqual(got, [{ src: 'appfiles', ev: 'Surface', sid: CLAUDE, surface: 'vscode', entrypoint: 'claude-vscode' }]);
+  assert.equal(node.surface, 'vscode');
+  // the newest start wins when a session was resumed elsewhere
+  assert.equal((await lookedUp([{ ...row, startedAt: 2000, entrypoint: 'claude-desktop' }, { ...row, startedAt: 1000 }])).node.surface, 'desktop');
+  assert.deepEqual((await lookedUp([row], { CCDASH_NO_APPFILES: '1' })).got, []);
+  assert.deepEqual((await lookedUp([{ ...row, entrypoint: { a: 1 } }, null, 7])).got, []);
+});
+
+// ---- Codex hooks -> log events ----
+
+test('a Codex hook becomes a Codex log event that names the thread, not the shared session', () => {
+  const file = `C:\\u\\.codex\\sessions\\2026\\12\\25\\rollout-2026-12-25T10-00-00-${X2}.jsonl`;
+  const e = normalize({
+    _app: 'codex', hook_event_name: 'PermissionRequest', session_id: X1, transcript_path: file, cwd: 'C:\\demo', model: 'gpt-x',
+    tool_name: 'Bash', tool_input: { command: 'deploy --token abc123', description: 'private' }, prompt: 'private', last_assistant_message: 'private',
+  }, T0);
+  assert.deepEqual(e, {
+    v: 1, ts: T0, src: 'hook', app: 'codex', ev: 'PermissionRequest', sid: X2, cwd: 'C:\\demo', model: 'gpt-x',
+    tool: { name: 'Shell', summary: 'deploy --token [redacted]' },
+  });
+  const sid = transcript_path => normalize({ _app: 'codex', hook_event_name: 'Stop', session_id: X1, transcript_path }, 1).sid;
+  assert.deepEqual([null, undefined, 7, 'notes.jsonl', `/x/rollout-1-${X3}.jsonl`].map(sid), [X1, X1, X1, X1, X3]);
+  assert.equal(normalize({ _app: 'codex', hook_event_name: 'Stop' }, 1), null);
+  assert.equal(normalize({ hook_event_name: 'Stop', session_id: 's' }, 1).app, undefined, 'a Claude event is as it was');
+});
+
+test('Codex tools are stored under steady names, with one known field or nothing', () => {
+  const patch = '*** Begin Patch\n*** Update File: src/a.js\n@@\n-private\n+private\n*** Add File: src/b.js\n*** End Patch';
+  for (const [name, input, expected] of [
+    ['exec_command', { cmd: 'ls -la' }, ['Shell', 'ls -la']],
+    ['shell', { command: ['bash', '-lc', 'npm test'] }, ['Shell', 'bash -lc npm test']],
+    ['local_shell', 'pwd', ['Shell', 'pwd']],
+    ['apply_patch', { command: patch }, ['Patch', 'src/a.js, src/b.js']],
+    ['apply_patch', patch, ['Patch', 'src/a.js, src/b.js']],
+    ['apply_patch', { changes: { 'x.js': { type: 'add' } } }, ['Patch', 'x.js']],
+    ['mcp__mail__send', { body: 'private' }, ['mcp__mail__send', '']],
+    ['view_image', { path: 'private.png' }, ['view_image', '']],
+    ['shell', null, ['Shell', '']], ['shell', { command: { a: 1 } }, ['Shell', '']], ['apply_patch', 7, ['Patch', '']],
+  ]) {
+    const tool = codexTool(name, input);
+    assert.deepEqual([tool.name, tool.summary], expected);
+  }
+});
+
+test('no Codex file is opened for tokens or for a transcript path', async () => {
+  const w = world();
+  w.codex(0, X1, 'TurnStart');
+  w.node(X1).tpath = path.join(temp(), 'x.jsonl');
+  const got = [];
+  const scanner = createTokenScanner(w.state, e => got.push(e), { CLAUDE_CONFIG_DIR: temp() });
+  scanner.scanActive(T0);
+  await scanner.idle();
+  assert.deepEqual(got, []);
+  assert.equal(await transcriptPath(w.state, w.node(X1)), '');
+});
+
+// ---- the server ----
+
+async function serve(t, { before = '', env = {} } = {}) {
+  const probe = createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const { port } = probe.address();
+  probe.close();
+  await once(probe, 'close');
+  const [data, home] = [temp(), temp()];
+  const logFile = path.join(data, 'events.jsonl');
+  fs.writeFileSync(logFile, before);
+  const server = spawn(process.execPath, [path.join(root, 'server.mjs')], {
+    env: {
+      ...process.env, HOME: home, USERPROFILE: home, CCDASH_DATA: data, CCDASH_PORT: String(port), CCDASH_NO_APPFILES: '1', CCDASH_CODEX: '0',
+      CLAUDE_CONFIG_DIR: path.join(home, 'claude'), CODEX_HOME: path.join(home, 'codex'), CCDASH_SETTINGS: path.join(home, 'settings.json'), ...env,
+    },
+  });
+  let output = '';
+  server.stderr.on('data', d => { output += d; });
+  t.after(async () => { if (server.exitCode === null) { server.kill(); await once(server, 'close'); } });
+  await new Promise((resolve, reject) => {
+    const limit = setTimeout(() => reject(new Error(`no start: ${output}`)), 15_000);
+    server.stdout.on('data', d => { if (String(d).includes('data folder:')) { clearTimeout(limit); resolve(); } });
+  });
+  const url = `http://127.0.0.1:${port}`;
+  const get = async p => {
+    const response = await fetch(url + p, { signal: AbortSignal.timeout(5000) });
+    return { status: response.status, body: await response.json().catch(() => null) };
+  };
+  return { port, url, get, log: () => fs.readFileSync(logFile, 'utf8'), errors: () => output };
+}
+
+const ask = (port, target, headers) => new Promise((resolve, reject) => {
+  request({ host: '127.0.0.1', port, path: target, headers }, res => { res.resume(); resolve(res.statusCode); }).on('error', reject).end();
+});
+
+test('sample=1 answers every endpoint from the sample, and the real log is not touched', async t => {
+  const own = normalize({ hook_event_name: 'UserPromptSubmit', session_id: 'mine', prompt: 'my own work' }, Date.now() - 1000);
+  const s = await serve(t, { before: `${JSON.stringify(own)}\n` });
+  const before = s.log();
+  const asked = Date.now();
+  const { body: state } = await s.get('/api/state?sample=1');
+  assert.ok(state.nodes.length > 8);
+  assert.ok(!state.nodes.some(n => n.sid === 'mine'));
+  const count = (key, value) => state.nodes.filter(n => n[key] === value).length;
+  assert.deepEqual([count('status', 'waiting'), count('status', 'failed'), count('kind', 'workflow')], [1, 1, 1]);
+  assert.deepEqual([...new Set(state.nodes.map(n => n.surface))].sort(), ['cli', 'plugin']);
+  const called = state.nodes.find(n => n.app === 'codex' && n.link === 'inferred');
+  assert.equal(state.nodes.find(n => n.id === called.parent).app, 'claude');
+  assert.equal(state.nodes.find(n => n.parent === called.id).kind, 'subagent');
+  const last = Math.max(...state.nodes.map(n => n.lastEventAt));
+  assert.ok(Math.abs(asked - last - 20_000) < 5000, `its last event was ${asked - last} ms ago`);
+
+  const { body: runs } = await s.get('/api/runs?sample=1');
+  assert.equal(runs.length, 1);
+  assert.deepEqual(runs[0].apps, ['claude', 'codex']);
+  const id = encodeURIComponent(runs[0].id);
+  const tree = await s.get(`/api/run?id=${id}&sample=1`);
+  assert.equal(tree.body.nodes.length, runs[0].nodes);
+  const { body: played } = await s.get(`/api/run/events?sample=1&id=${id}`);
+  assert.ok(played.events.some(e => e.tool === 'Shell') && played.events.some(e => e.type === 'tokens' && e.node === called.id));
+  assert.deepEqual(played.events.map(e => e.ts), played.events.map(e => e.ts).sort((a, b) => a - b));
+  // the sample moves with the clock, and its run's id with it: an id from a minute ago still works
+  const old = encodeURIComponent(runs[0].id.replace(/\d+$/, n => String(n - 60_000)));
+  assert.equal((await s.get(`/api/run?id=${old}&sample=1`)).status, 200);
+  const detail = await s.get(`/api/node?id=${encodeURIComponent(called.id)}&sample=1`);
+  assert.equal(detail.body.transcript, '');
+  assert.ok(detail.body.events.length > 5);
+  for (const missing of ['/api/node?sample=1&id=s:mine', '/api/node?sample=1', '/api/run?sample=1&id=r:x:1', '/api/run?sample=1', '/api/nothing?sample=1']) {
+    assert.equal((await s.get(missing)).status, 404, missing);
+  }
+
+  const stop = new AbortController();
+  const stream = await fetch(`${s.url}/api/stream?sample=1`, { signal: stop.signal });
+  const first = new TextDecoder().decode((await stream.body.getReader().read()).value);
+  stop.abort();
+  assert.match(first, /^event: state\ndata: \{/);
+  assert.ok(first.includes(called.id) && !first.includes('my own work'));
+
+  assert.deepEqual((await s.get('/api/state')).body.nodes.map(n => n.sid), ['mine'], 'the real tree is as it was');
+  assert.deepEqual((await s.get('/api/state?sample=0')).body.nodes.map(n => n.sid), ['mine']);
+  assert.equal(s.log(), before);
+  assert.equal(s.errors(), '');
+});
+
+test('the server takes a Codex hook, and answers a foreign Host with 403 everywhere', async t => {
+  const s = await serve(t);
+  const payload = { _app: 'codex', hook_event_name: 'PermissionRequest', session_id: X1, tool_name: 'Bash', tool_input: { command: 'ls' } };
+  const post = body => fetch(`${s.url}/hook`, { method: 'POST', body: JSON.stringify(body) });
+  assert.equal((await post(payload)).status, 200);
+  assert.equal((await post({ ...payload, hook_event_name: 'SessionStart', session_id: X2 })).status, 200);
+  for (const odd of [{ _app: 'codex' }, { _app: 'codex', hook_event_name: 5, session_id: {} }, { ...payload, tool_input: [1, null], transcript_path: {} }, { ...payload, _app: { a: 1 } }]) {
+    assert.equal((await post(odd)).status, 200);
+  }
+  await new Promise(resolve => setTimeout(resolve, 150));
+  const { nodes } = (await s.get('/api/state')).body;
+  assert.deepEqual(nodes.map(n => [n.sid, n.app, n.status]), [[X1, 'codex', 'waiting']]);
+  for (const target of ['/', '/api/state', '/api/state?sample=1', '/api/stream?sample=1', '/api/run/events?sample=1&id=x', '/api/setup', '/tour.js', '/onboarding.js']) {
+    assert.equal(await ask(s.port, target, { Host: 'evil.example' }), 403, target);
+  }
+  assert.equal(await ask(s.port, '/api/state?sample=1', { Host: `localhost:${s.port}` }), 200);
+  assert.doesNotMatch(s.errors(), /survived|could not apply/);
+});
+
+test('a choice kept in the log is put right by config.json at start', async t => {
+  const s = await serve(t, { before: `${JSON.stringify({ v: 1, ts: Date.now() - 1000, src: 'server', ev: 'Config', codex: true, onboarded: true })}\n` });
+  const events = s.log().trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(events.map(e => e.ev), ['Config', 'ServerStart', 'Config']);
+  assert.deepEqual([events[2].codex, events[2].onboarded], [false, false]);
+});
