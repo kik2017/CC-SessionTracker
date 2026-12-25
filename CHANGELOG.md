@@ -10,6 +10,7 @@
 - Show tab: a strip of waiting sessions, pinning a node, tokens per tool, a gear menu and replay marks.
 - A small credit line on the page and inside the Show tab's picture.
 - A long-running Codex thread that began up to 30 days ago is found within about a minute of becoming active.
+- A thread from Claude Code's Codex plugin is placed under the session whose command ran the plugin, even when that command runs for minutes or changes folder.
 
 ## 0.1.1 (2026-12-24)
 
