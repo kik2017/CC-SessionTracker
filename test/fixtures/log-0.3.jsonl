@@ -45,6 +45,10 @@
 {"v":1,"ts":1798202150000,"src":"hook","ev":"PermissionRequest","sid":"7e57a000-0000-4000-8000-00000000000b","cwd":"/home/demo/bakery","tool":{"name":"Bash","summary":"npm run photos"}}
 {"v":1,"ts":1798202770000,"src":"hook","ev":"PostToolUse","sid":"7e57a000-0000-4000-8000-00000000000b","cwd":"/home/demo/bakery","tool":{"name":"Bash","id":"toolu_demo05","summary":"npm run photos","ms":600000}}
 {"v":1,"ts":1798202780000,"src":"hook","ev":"Stop","sid":"7e57a000-0000-4000-8000-00000000000b","cwd":"/home/demo/bakery"}
-{"v":1,"ts":1798202800900,"src":"hook","ev":"PreToolUse","sid":"7e57a000-0000-4000-8000-00000000000a","cwd":"/home/demo/allotment","tool":{"name":"Bash","id":"toolu_demo06","summary":"git push origin seed-months"}}
+{"v":1,"ts":1798202782000,"src":"hook","ev":"UserPromptSubmit","sid":"7e57a000-0000-4000-8000-00000000000b","cwd":"/home/demo/bakery","prompt":"Publish the order form"}
+{"v":1,"ts":1798202784900,"src":"hook","ev":"PreToolUse","sid":"7e57a000-0000-4000-8000-00000000000b","cwd":"/home/demo/bakery","tool":{"name":"Bash","id":"toolu_demo06","summary":"npm run publish"}}
+{"v":1,"ts":1798202785000,"src":"hook","ev":"PermissionRequest","sid":"7e57a000-0000-4000-8000-00000000000b","cwd":"/home/demo/bakery","tool":{"name":"Bash","summary":"npm run publish"}}
+{"v":1,"ts":1798202795800,"src":"transcript","ev":"ToolStart","node":"s:7e57a000-0000-4000-8000-00000000000b","tool":{"id":"toolu_demo06","name":"Bash"},"at":1798202795000}
+{"v":1,"ts":1798202800900,"src":"hook","ev":"PreToolUse","sid":"7e57a000-0000-4000-8000-00000000000a","cwd":"/home/demo/allotment","tool":{"name":"Bash","id":"toolu_demo07","summary":"git push origin seed-months"}}
 {"v":1,"ts":1798202801000,"src":"hook","ev":"PermissionRequest","sid":"7e57a000-0000-4000-8000-00000000000a","cwd":"/home/demo/allotment","tool":{"name":"Bash","summary":"git push origin seed-months"}}
 {"v":1,"ts":1798202860000,"src":"transcript","ev":"Tokens","node":"s:7e57a000-0000-4000-8000-00000000000a","tokens":{"in":1200,"out":8400,"cw":21000,"cr":164000,"msgs":14}}
