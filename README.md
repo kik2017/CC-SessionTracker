@@ -13,13 +13,13 @@ This is an unofficial fan project, not affiliated with or endorsed by Anthropic 
 <details>
 <summary>See the live session tree and the vertical layout for clips</summary>
 
-![The Live tab: a tree of sessions, subagents and a workflow, with one failed and one waiting for input](docs/live-tree.jpg)
+![The Live tab: a Claude Code session with its subagents, a workflow and a Codex thread it started, with one subagent failed and one waiting for input](docs/live-tree.jpg)
 
 <img src="docs/show-portrait.jpg" alt="The Show tab in Portrait, for vertical clips" width="420">
 
 </details>
 
-All names in these screenshots are made up.
+These and the screenshots below show the built-in sample run. All names in them are made up.
 
 ## Quick start
 
@@ -132,6 +132,8 @@ The `--open` browser launch hasn't been verified.
 
 The page opens a welcome screen with two buttons.
 
+<img src="docs/welcome.jpg" alt="The welcome screen: See your AI agents at work, with the buttons Explore a sample run and Connect my tools" width="640">
+
 - **`Explore a sample run`** shows a made-up run that comes with the program, so you can see every
   view before connecting anything. A `Sample data · Exit sample` badge stays on screen until you
   leave it, and `Take the tour` offers a five-step tour.
@@ -146,6 +148,13 @@ The page opens a welcome screen with two buttons.
 You can come back to this from the `?` button, under `Setup`. The welcome screen does not appear by
 itself once you have closed it, or if the event log already holds a session, for example after
 upgrading from 0.1.
+
+<details>
+<summary>See a step of the tour</summary>
+
+<img src="docs/tour.jpg" alt="Step 1 of 5 of the tour, lighting the live tree: each branch shows who started whom, even across different tools" width="640">
+
+</details>
 
 ### Or connect from the command line
 
@@ -239,8 +248,9 @@ and is tested on made-up ones. **Codex's approval alerts have not been tried ins
 - **A top-level Codex session never shows as finished,** because Codex writes no end record. It shows
   as idle after each turn. Uncheck **Show idle** to hide it. It leaves the Live tab after 12 quiet
   hours.
-- **`Last tool`, not a current tool.** The files do not reliably say that a call is still running,
-  and some calls get their name and summary only when they finish.
+- **`Last tool`, not a current tool.** The files do not reliably say that a call is still running. A
+  command shows while it runs when the dashboard can read it from the call; otherwise the row says
+  `Shell` until the call ends and its name and summary appear.
 - **Spawned threads are subagents.** Codex's own background threads, such as approval review, get no
   row; their tokens are added to the parent's figure.
 - **Started by Claude Code.** A thread from the Codex plugin is placed under the Claude Code session
@@ -255,11 +265,11 @@ and is tested on made-up ones. **Codex's approval alerts have not been tried ins
   a shared machine, can read the page and could post made-up events to it.
 - **The Connect buttons change files.** They go through a guarded address, `/api/setup`. A change is
   accepted only under the dashboard's own host name, from its own page, with a token made anew at
-  every start. Nothing in a request becomes a path or a command: it can only name one of the two
-  tools and install or remove, or switch two on/off settings. This stops web pages. **It does not stop
-  another program or user account on this computer,** which can ask for the token and send the same
-  request. It could add or remove the dashboard's hooks in your settings, or turn Codex tracking on
-  and then read the page.
+  every start. This stops a web page in your browser from changing anything. **It does not stop
+  another program on this computer,** or another user account on a shared one, which can ask for the
+  token and send the same request. It can only do what the buttons do: add or remove the dashboard's
+  own hooks, or turn Codex tracking on or off. It cannot choose a file or a command. With tracking on,
+  it can then read the page.
 - **The log and the page hold parts of your work:** commands, file paths, the first line of each
   prompt, session titles and error messages. **Secrets can still appear in the log.** A short secret
   typed directly into a command may escape the filter.
@@ -482,8 +492,9 @@ A third tab made for screenshots and short clips to post. It draws one tree at a
   the status. In Jarvis, click the token counter for a second line with tokens per tool.
 - **Pin a node:** click it to hold the view on it and filter the event panels to it. Click again or
   press Escape to release.
-- **Waiting strip:** in Jarvis, on a live tree, a strip above the picture names the sessions waiting
-  for you and for how long. Click one to go to it on the Live tab.
+- **Waiting strip:** in Jarvis, on a live tree, a strip above the picture lists what is waiting for
+  you and for how long, by session number and tag unless **Show names** is ticked. Click one to go to
+  it on the Live tab. The strip is not part of saved images or clips.
 - **Replay marks:** failures, agent launches and waits still open are marked on the timeline. The left
   and right arrow keys jump between them.
 - **Gear:** the power setting is behind the gear button.
@@ -491,8 +502,8 @@ A third tab made for screenshots and short clips to post. It draws one tree at a
   only. X and Instagram generally want MP4, so convert the clip before posting.
 - **Show hides names, prompts, paths and commands by default.** Tool names, counts, token usage and
   elapsed time remain visible. **Show names** adds real names and is off again on every page load.
-  **The one exception is the waiting strip,** which always shows real names. It is not part of saved
-  images, clips or full screen, and is hidden in Clean, in a replay and while recording.
+- **A small credit line** is drawn inside the picture, so it is in saved images, clips and full screen.
+  The Live and History tabs and the welcome screen carry it at their foot.
 - **Avoid recording the whole browser window or screen.** The other tabs, their banner and desktop
   notifications show real session names. Use **Save image**, **Record clip** or full screen.
 
@@ -770,7 +781,7 @@ $env:CCDASH_CODEX = '1'; .\cc-dashboard.cmd --open
 2. Trust them in Codex: `/hooks` in the terminal, Settings > Hooks in the app. The dashboard cannot
    see whether you have; `Setup` says `Waiting for first alert` until one arrives.
 3. Codex ignores a `hooks.json` that has any top-level key other than `hooks` and `description`.
-   `hooks install --tool codex` says so if yours does.
+   Adding the alerts, from the page or with `hooks install --tool codex`, says so if yours does.
 4. Check that the hooks' port is the one the server prints.
 
 </details>

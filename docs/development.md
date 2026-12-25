@@ -32,7 +32,8 @@ There is no build step and there are no dependencies. Node.js 20 or newer is eno
 | `scripts/make-sample.mjs` | Writes the sample run |
 | `scripts/package.mjs` | Builds the portable packages into `dist/` |
 | `scripts/smoke.mjs` | Tries an unpacked package from start to finish |
-| `test/` | `node --test` |
+| `scripts/test.mjs` | Runs the project's tests, for `npm test` |
+| `test/` | The tests |
 
 ## The sample run
 
