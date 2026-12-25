@@ -953,3 +953,222 @@ These override the rest of this section where they differ.
   carries no number; counts rise in proportion above it.
 - **Settle window:** it is measured on the animation clock (`hud.time`), which panels ease by, not on
   the wall clock, so a flash cannot be left frozen when frames arrive very far apart.
+
+---
+
+## 7. More tools (0.2): Claude Code everywhere, and Codex
+
+From 0.2 the tree holds sessions of more than one tool. Everything in sections 1 to 6 still holds;
+this section adds fields and rules. Nothing here changes the meaning of an old log: an event without
+`app` is a Claude Code event.
+
+Words used here: an **app** is the tool that ran the session (`claude` or `codex`). A **surface** is
+where it ran (terminal, desktop app, editor, and so on).
+
+### Who owns what in this round
+
+One owner per file. Nobody edits a file they do not own; a needed change is reported to the lead.
+
+| Owner | Files |
+|---|---|
+| lead | `SCHEMA.md`, `docs/codex-format.md`, `package.json`, merges |
+| codex-source | `lib/codex.mjs`, `test/codex.test.mjs`, `test/fixtures/codex/**` |
+| server-core | `lib/tree.mjs`, `lib/normalize.mjs`, `lib/sources.mjs`, `lib/paths.mjs`, `server.mjs`, `test/tree.test.mjs`, `test/platform.test.mjs`, `test/security.test.mjs`, new `test/multi.test.mjs` |
+| setup | `lib/setup.mjs`, `lib/config.mjs`, `lib/hooks.mjs`, `hooks.mjs`, `cli.mjs`, `hook-forward.mjs`, new `test/setup.test.mjs` |
+| page | `public/index.html`, new `public/onboarding.js`, `public/tour.js`, `public/sample.js` |
+| show | `public/show*.js` |
+| docs | `README.md`, `docs/development.md`, `FINDINGS.md`, images in `docs/` |
+
+Build sessions never read the real `~/.claude` or `~/.codex`, never write a real settings file, and
+never touch port 58431. Tests and trial servers run on made-up data with `CCDASH_DATA`,
+`CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `CCDASH_SETTINGS` pointing into the session's own temp folder.
+
+### 7.1 Log event additions
+
+```jsonc
+{
+  "app": "codex",            // "claude" | "codex". Absent means "claude".
+  "surface": "desktop",      // see "Surfaces". Absent when unknown.
+  "src": "codex",            // new value: the event was read from a Codex session file.
+                             //   A Codex hook event has src "hook" and app "codex".
+  "at": 1798019900000,       // when it really happened (epoch ms), when that differs from ts.
+                             //   ts stays the time the server logged it, and never goes backwards in the log.
+  "ord": 412,                // codex: the record's ordinal in its session file (resume point after a restart)
+  "parentSid": "0199…",      // codex: the thread that spawned this one (session_meta.parent_thread_id)
+  "nick": "scout",           // codex: agent_nickname of a spawned thread, max 60
+  "helper": "guardian_review" // codex: this thread is plumbing, not work the user asked for (see 7.3)
+}
+```
+
+New `ev` values, all replayed like any other:
+
+| `ev` | `src` | Fields | Meaning |
+|---|---|---|---|
+| `TurnStart` | `codex` | `sid`, `at`, `model`, `effort` | A turn began (`task_started`). The node is `working`. |
+| `Surface` | `appfiles` | `sid`, `surface`, `entrypoint` | Claude Code's own session file says where `sid` runs. |
+| `Config` | `server` | `codex: true\|false`, `onboarded: true` | A setup choice changed. Not shown in a node's event list. |
+
+Codex events reuse the existing names so the reducer has one vocabulary: `SessionStart` (first sight
+of a thread: `cwd`, `surface`, `title`, `parentSid`, `nick`, `helper`), `UserPromptSubmit` (`prompt`:
+first line, redacted, max 120), `PreToolUse` / `PostToolUse` / `PostToolUseFailure` (`tool.name`,
+`tool.id` = `call_id`, `tool.summary`, `tool.ms`, `tool.error`), `Stop` (`task_complete`; with
+`abort: "interrupted"` and so on for `turn_aborted`), `StopFailure` (`task_complete.error`), and
+`Tokens` (same shape as today: `node`, `tokens: {in,out,cw,cr,msgs}`).
+
+Codex token mapping, from `token_count.info.total_token_usage`: `in` = `input_tokens` minus
+`cached_input_tokens`; `cr` = `cached_input_tokens`; `cw` = `cache_write_input_tokens` or 0; `out` =
+`output_tokens` (it already includes reasoning); `msgs` = number of `token_count` records seen.
+A `Tokens` event is written only when the total changed, and at most once every 2 s per node.
+
+### 7.2 The secrets rule for Codex
+
+The same rule as section 1: only a one-line summary of at most 100 characters, redacted, from one known
+field per tool. Nothing else of a record is stored: no message text, no command output, no diff, no
+reasoning, no file content.
+
+| Codex tool | Field used |
+|---|---|
+| shell tools (`exec`, `exec_command`, `shell`, `local_shell`, and `CommandExecution` items) | the command line |
+| `apply_patch` and `FileChange` items | the changed file paths, comma separated |
+| `mcp__*`, `McpToolCall` and anything else | no input at all; summary is empty. The name is `mcp__<server>__<tool>`. |
+
+Shell tools are stored under the name `Shell` and patches under `Patch`, whatever Codex calls them
+this month. `lib/codex.mjs` uses `redact` and the line helpers from `lib/normalize.mjs` (server-core
+exports them; nothing is copied).
+
+### 7.3 Reading Codex (`lib/codex.mjs`)
+
+Record format: `docs/codex-format.md`.
+
+```js
+// Never throws into the server. emit(fields) is the server's emit; state is the reducer state (read only).
+export function createCodexSource({ state, emit, env = process.env, now = Date.now, log = console })
+// -> { start(), stop(), scanNow(): Promise<void>, enabled(): boolean, setEnabled(bool), status(): {...} }
+// status(): { home, found: bool, enabled: bool, threads: number, lastEventAt: number|null }
+```
+
+- Folder: `CODEX_HOME`, else `~/.codex`. Only `sessions/**/rollout-*.jsonl` and `session_index.jsonl`
+  inside it are ever opened. Nothing in that folder is written, ever.
+- It runs only while enabled: `CCDASH_CODEX=1` forces it on, `CCDASH_CODEX=0` off; otherwise the
+  stored config decides (7.6), and it is off until the user turns it on.
+- **Poll sizes, not times.** On Windows a Codex session file keeps its creation mtime while it grows,
+  and `fs.watch` cannot be trusted for the same reason. Every 1 s: `stat` the files known to be live.
+  Every 5 s: list the folders for today and yesterday (local dates) for new files. Read from the last
+  byte offset, whole lines only. A line that will not parse is skipped and counted.
+- **First sight of a file.** If its last record is older than 12 hours, remember its size and import
+  nothing. Otherwise import it from the top. Imported events carry `at` (the record's time) and are
+  logged with `ts` = now.
+- **Restart.** The reducer keeps, per Codex thread, the highest `ord` applied (`state.codex`, a Map of
+  thread id to `{ ord }`, filled during replay). A file is re-read from the top and records with an
+  ordinal at or below that are skipped, so nothing is logged twice.
+- **Ids.** `sid` is the thread id (`session_meta.id`), never the shared `session_id`.
+- **Threads that are plumbing.** `thread_source` of `guardian_review` or `memory_consolidation`, and
+  `source.subagent` kinds other than `thread_spawn`, get `helper`. They make no node; their tokens are
+  added to the parent's `helpers`, exactly like Claude Code's unnamed helper agents.
+- **Titles** come from `session_index.jsonl` (`thread_name`), re-read when its size changes, and are
+  sent as a `SessionStart`-less update: an `AppId` event with `app: "codex"`, `sid`, `title`.
+- **Surface** from `originator`: `Codex Desktop` → `desktop`; `codex-tui`, `codex_cli_rs` → `cli`;
+  `codex_exec` → `exec`; `codex_vscode` → `vscode`; `Claude Code` → `plugin`; anything else → the
+  originator, lower-cased, max 24. A spawned thread takes its parent's.
+- A tool call record becomes `PreToolUse` when it is read and its output record becomes `PostToolUse`
+  (or `PostToolUseFailure` when the matching completed item says `failed`, or the exit code is not 0).
+  Completed-item records are not turned into second copies of calls already reported.
+
+### 7.4 Reducer additions (`lib/tree.mjs`)
+
+- A node gains `app` (`"claude"` default) and `surface` (`""` when unknown). A subagent, workflow or
+  placeholder takes them from its parent.
+- Node times use `at` when an event has one: `startedAt`, `lastEventAt`, `endedAt`, `waitingSince`,
+  `tool.since`. Run opening and closing, placeholder expiry and every other time rule keep using `ts`.
+- A Codex thread with `parentSid` (and no `helper`) is a node of kind `subagent`, id `s:<sid>`, child of
+  `s:<parentSid>`, `link: "confirmed"`, named from `nick`, else its first prompt, else `"agent"`.
+  Its `agentType` is `nick`. It is `done` at its own `Stop`, `failed` at `StopFailure`, and revived by a
+  later `TurnStart`. A parent that arrives later adopts it.
+- A root Codex thread is a `session`: `working` on `TurnStart`, `UserPromptSubmit` and tool events;
+  `idle` on `Stop`; `failed` on `StopFailure`. Codex writes no end record, so a Codex session is never
+  `done`; it leaves the live list by the ordinary 12-hour rule.
+- `waiting` for Codex comes only from a hook `PermissionRequest` with `app: "codex"` (7.5). While a
+  node is `waiting`, a `PreToolUse` with `src: "codex"` leaves it waiting (the file is read a moment
+  after the hook fires). `PostToolUse`, `PostToolUseFailure`, `Stop`, `TurnStart` and
+  `UserPromptSubmit` clear it, as for Claude.
+- Runs: a root Codex session that spawns threads opens a run under the existing rules.
+- **Claude calling Codex.** A Codex root whose surface is `plugin` is attached to the Claude node that
+  called it: the node whose `PreToolUse` of `Bash` or `PowerShell` has a summary containing `codex`
+  (any case), fired at most 30 s before the thread's `at`, in the same `cwd` when both are known;
+  the latest such call wins; `link: "inferred"`. No match: it stays a root.
+- `Surface` sets `surface` on `s:<sid>`: `entrypoint` `cli` → `cli`; `claude-desktop` → `desktop`;
+  `claude-vscode` → `vscode`; a value starting `sdk` → `sdk`; containing `jetbrains` → `jetbrains`;
+  anything else → the value, max 24.
+- `Config` updates `state.config` (`{ codex: bool, onboarded: bool }`) and makes no node.
+
+Node, as sent to the page, gains:
+
+```jsonc
+"app": "codex",          // "claude" | "codex"
+"surface": "desktop",    // "" | cli | desktop | vscode | jetbrains | sdk | exec | plugin | other text
+```
+
+`RunSummary` gains `"apps": ["claude", "codex"]`: the apps of its nodes, root's first.
+`/api/run/events` is unchanged; Codex tool names arrive as `Shell`, `Patch`, `MCP`.
+
+### 7.5 Hooks for Codex, and new Claude events (`lib/hooks.mjs`, `hook-forward.mjs`)
+
+- Claude: unchanged, plus any event server-core asks for in its report. `cc-dashboard hooks …` keeps
+  working exactly as before; `--tool claude` is the default.
+- Codex: `cc-dashboard hooks show|install|remove --tool codex` works on `CODEX_HOME/hooks.json`
+  (`CCDASH_CODEX_HOOKS` points it at another file, for trying it on a copy). It adds one entry each for
+  `PermissionRequest`, `SessionStart` and `Stop`: `type: "command"`, `async: true`, `timeout: 5`,
+  running `node <path>/hook-forward.mjs --app codex [--port N]`. Entries of other tools in the file
+  are never touched; ours are recognised by the forwarder path. A backup is written first, as for
+  Claude. Codex asks the user to trust new hooks once; the installer says so.
+- `hook-forward.mjs --app codex` posts `{ "_app": "codex", ...payload }`. Still silent, still exit 0,
+  still under 2 s. `normalize` turns that into a log event with `app: "codex"`, `src: "hook"`; `sid` is
+  the thread id taken from the file name in `transcript_path` when there is one, else `session_id`.
+  Only `PermissionRequest` changes the tree; `SessionStart` and `Stop` from a Codex hook only make the
+  Codex source read that thread's file at once instead of at the next poll.
+
+### 7.6 Setup: config, the first-run API, and the guarded write
+
+`lib/config.mjs`: `config.json` in the data folder, mode 0600: `{ "codex": false, "onboarded": false }`.
+Read at start; every change is also logged as a `Config` event so replay and the file agree (the
+file wins at start).
+
+`lib/setup.mjs` exports `setupRoutes(req, res, ctx)` → `true` when it handled the request. `server.mjs`
+calls it first for any path starting `/api/setup`. `ctx`: `{ port, dataDir, version, config, setConfig,
+codex (the source), state, token }`.
+
+| Method and path | Returns |
+|---|---|
+| `GET /api/setup` | `{ version, firstRun, token, onboarded, sample: true, claude: ToolStatus, codex: ToolStatus }` |
+| `GET /api/setup/preview?tool=claude\|codex` | `{ file, exists, backup, text }`: what Connect would add, as the same text `hooks show` prints |
+| `POST /api/setup/hooks` `{ tool, action: "install"\|"remove" }` | `{ ok, file, backup, added: [event…], note }` |
+| `POST /api/setup/config` `{ codex?, onboarded? }` | `{ ok, config }` |
+
+```jsonc
+// ToolStatus
+{
+  "found": true,                  // the tool's own folder exists on this computer
+  "folder": "C:\\Users\\…\\.codex",
+  "hooks": "installed",           // "installed" | "partial" | "missing"
+  "missing": ["PermissionRequest"],
+  "reading": true,                // codex only: the session files are being read
+  "sessions": 12,                 // sessions of this app the dashboard has seen
+  "lastEventAt": 1798019904655,   // null when nothing has ever arrived
+  "surfaces": ["desktop", "cli"]  // seen so far
+}
+```
+
+`firstRun` is true when `onboarded` is false and the log holds no session at all.
+
+**The guarded write.** `POST /api/setup/*` changes files, so it is refused (`403`) unless all of these
+hold: the `Host` header is the dashboard's own; the `Origin` header is present and is exactly
+`http://127.0.0.1:<port>` or `http://localhost:<port>`; the `X-CCDash-Token` header equals the token;
+the content type is `application/json`; the body is under 4 KB. The token is 32 random bytes made at
+server start, kept in memory only, and given out only by `GET /api/setup`, which a page on another
+origin cannot read. `tool` and `action` are checked against the two fixed lists; no path or command
+ever comes from the request. The only files this API can write are the two settings files the
+installer already knows and `config.json`.
+
+### 7.7 The page (owner: page)
+
+Decided after the design review; recorded in section 8.
