@@ -114,8 +114,12 @@ break: if a second node begins waiting before the first is answered, the clock g
 
 Click the clock, the waited figure at the foot, or the `Waits` button to open the **receipt**: every wait
 behind the figure, who it was, when it began and ended, and any time the dashboard was not running. With
-**Show names** off, the receipt shows tags and the kind of each event, not names or commands. The receipt
-is not part of saved images or clips.
+**Show names** off, the receipt shows tags, and for each event its kind and the tool's name, such as
+`Permission request · Bash` or `Tool began to run · Bash`, not names or commands. The receipt is not part
+of saved images or clips.
+
+The receipt is read as things are now. Opened during a replay of a live tree, it can show more than the
+foot of the picture, which stops at the moment the replay has reached.
 
 ## Headline and foot figures
 
@@ -254,7 +258,11 @@ A replay cannot show what happened while the dashboard was not running.
 The page has lost the dashboard server. The picture is dimmed and nothing in it moves, not even the
 heartbeat. Across the middle it says `DISCONNECTED`, `NO DATA SINCE` and a time, and
 `The dashboard server is not answering.` The label reads `DISCONNECTED`; in the sample it stays `SAMPLE`.
-It all resumes when the server answers.
+The waiting clock is not drawn, and the waited figure stays as it was. It all resumes when the server
+answers.
+
+The time after `NO DATA SINCE` is when the tree was last updated. After a quiet spell it is earlier than
+the moment the connection was lost, which the page's header shows as `last update`.
 
 This says nothing about your sessions: they may be running as before. A server that stops answering
 without closing the connection can take about 40 seconds to be noticed. A replay already on screen goes
