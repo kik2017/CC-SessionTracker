@@ -1975,6 +1975,14 @@ function calledAs(n, roots, named = names) {
 // canvas, so in no saved image or clip; not in full screen, where only the picture is shown; and away altogether
 // in Clean, in a replay and while recording. Like the rest of the tab it shows names only when asked to.
 let attentionKey = '', hovered = null;   // the node whose tag the pointer or the keyboard is on
+// A wait a downtime has cut (9.2): the tree still says waiting, but an age would count the time away.
+const CUT_WAIT = 'The dashboard was not running for part of this wait, so it cannot say how long.';
+// 'since 20:41', local time, with the date when that was not today
+function sinceText(ts) {
+  const when = new Date(ts), clock = when.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  const day = when.toDateString() === new Date().toDateString() ? '' : when.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) + ' ';
+  return `since ${day}${clock}`;
+}
 function renderAttention() {
   if (!ui) return;
   const shown = mode === 'live' && hudMode === 'jarvis' && !recorder && !wantRecord;
@@ -2001,8 +2009,11 @@ function renderAttention() {
     ui.attention.hidden = !waiting.length;
   }
   waiting.forEach((n, i) => {
-    const text = duration((online ? Date.now() : heldAt) - from(n));
-    if (ui.waits[i].age.textContent !== text) ui.waits[i].age.textContent = text;
+    const { age } = ui.waits[i];
+    const text = n.waitCut ? sinceText(from(n)) : duration((online ? Date.now() : heldAt) - from(n));
+    if (age.textContent !== text) age.textContent = text;
+    // no empty title where there is nothing to say: it would hide the button's own
+    if (n.waitCut) age.title = CUT_WAIT; else age.removeAttribute('title');
   });
 }
 
