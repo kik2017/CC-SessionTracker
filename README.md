@@ -132,7 +132,7 @@ The `--open` browser launch hasn't been verified.
 
 The page opens a welcome screen with two buttons.
 
-<img src="docs/welcome.jpg" alt="The welcome screen: See your AI agents at work, with the buttons Explore a sample run and Connect my tools" width="640">
+<img src="docs/welcome.jpg" alt="The welcome screen: See which AI session needs you, with the buttons Explore a sample run and Connect my tools" width="640">
 
 - **`Explore a sample run`** shows a made-up run that comes with the program, so you can see every
   view before connecting anything. A `Sample data · Exit sample` badge stays on screen until you
@@ -152,7 +152,7 @@ upgrading from 0.1.
 <details>
 <summary>See a step of the tour</summary>
 
-<img src="docs/tour.jpg" alt="Step 1 of 5 of the tour, lighting the live tree: each branch shows who started whom, even across different tools" width="640">
+<img src="docs/tour.jpg" alt="Step 1 of 5 of the tour, Follow a session across tools: the name column of the live tree is lit, where Claude starts a Codex session" width="640">
 
 </details>
 
@@ -249,7 +249,7 @@ and is tested on made-up ones. **Codex's approval alerts have not been tried ins
 - **A top-level Codex session never shows as finished,** because Codex writes no end record. It shows
   as idle after each turn. Uncheck **Show idle** to hide it. It leaves the Live tab after 12 quiet
   hours.
-- **`Last tool`, not a current tool.** The files do not reliably say that a call is still running. A
+- **`Last used`, not a current tool.** The files do not reliably say that a call is still running. A
   command shows while it runs when the dashboard can read it from the call; otherwise the row says
   `Shell` until the call ends and its name and summary appear.
 - **Spawned threads are subagents.** Codex's own background threads, such as approval review, get no
@@ -447,18 +447,21 @@ the sample run and only starts when you ask.
 ### Live
 
 - Every root session active in the last 12 hours, with everything it spawned beneath it.
-- **Which tool:** a copper circle marks Claude Code and an ice rounded square marks Codex, followed by
-  where it runs, such as `Claude · Desktop`, `Codex · Terminal` or `Codex · from Claude`. Where that
-  is not known, only the tool is named.
+- **Which tool:** a copper circle marks Claude Code and an ice rounded square marks Codex.
+- **How it was started:** a top session, and a Codex session shown under a Claude Code one, also says
+  `Terminal`, `Desktop app`, `VS Code`, `JetBrains`, `SDK`, `exec` or `started from Claude`, where that
+  is known. The tooltip and the drawer's `Runs in` name the tool as well.
 - With both tools on screen, **All**, **Claude** and **Codex** filter the tree. A parent of a row you
   filtered for stays, dimmed.
 - A `no approval alerts` note appears when Codex rows are on screen and alerts are not set up. Click
   it to set them up.
-- Each row has name, kind, status, current tool (`Last tool` for Codex), model and effort, elapsed
-  time, the node's own tokens, and the total for its whole subtree.
-- **Needs input:** the row turns amber, its ancestors get a "waiting below" badge, a banner with
-  `Find session` appears at the top, the tab title shows a count, and a notification fires if the wait
-  lasts two seconds. Click **Enable notifications** on the page once, in the browser you keep it open in.
+- Each row has name, kind, status, current tool (marked `Last used` for Codex), model and effort,
+  elapsed time, the node's own tokens, and the total for its whole subtree.
+- **Needs input:** the row turns amber and the rows above it get a `↓ 1 waiting` badge. A banner at
+  the top names the session, and the one it is under if it was spawned. Its `View session` button
+  opens that row and its drawer, which says where to answer. The tab title shows a count, and a
+  notification fires if the wait lasts two seconds. Click **Enable notifications** on the page once,
+  in the browser you keep it open in.
 - A working row that has been silent for 10 minutes says `no activity for` and how long.
 - **Click a row** for its recent events, token breakdown, and the path to its transcript.
 - Uncheck **Show finished** to hide completed work, or **Show idle** to hide idle rows. Failed items
@@ -489,13 +492,15 @@ A third tab made for screenshots and short clips to post. It draws one tree at a
   **Jarvis** (the default) surrounds the animation with live statistics and charts. **Clean** shows
   only the animation and a headline.
 - **Frame:** Wide, or Portrait for a vertical 9:16 clip.
-- **Tools:** each node's core is a copper circle (Claude Code) or an ice square (Codex); its rim shows
-  the status. In Jarvis, click the token counter for a second line with tokens per tool.
+- **Tools:** each node's core is a copper circle (Claude Code) or an ice rounded square (Codex), and
+  the ring round it shows the status. In Jarvis, when both tools are present, a key at the top counts
+  the nodes of each, and clicking the token counter adds a line with tokens per tool.
 - **Pin a node:** click it to hold the view on it and filter the event panels to it. Click again or
   press Escape to release.
 - **Waiting strip:** in Jarvis, on a live tree, a strip above the picture lists what is waiting for
-  you and for how long, by session number and tag unless **Show names** is ticked. Click one to go to
-  it on the Live tab. The strip is not part of saved images or clips.
+  you and for how long, such as `Claude · session 1 · A-02 · 28s`, with the real name in place of the
+  tag when **Show names** is ticked. Point at one to light its node; click it to go to it on the Live
+  tab. The strip is not part of saved images or clips.
 - **Replay marks:** failures, agent launches and waits still open are marked on the timeline. The left
   and right arrow keys jump between them.
 - **Gear:** the power setting is behind the gear button.
@@ -533,8 +538,9 @@ so it is left out of the agent counts.
 
 The centrepiece and structure are ice blue, everything about tokens is copper, events and tools are
 violet, time is silver. Status has its own colours and a glyph (working lime diamond, waiting yellow
-bars, done green check, failed red cross, idle grey ring). A node's core shows which tool it belongs
-to. Each agent keeps one colour of its own in the roster, the logs and the 3D charts.
+bars, done green check, failed red cross, idle grey ring). On a node, the core shows which tool it
+belongs to and the ring round it carries the status. Each agent keeps one colour of its own in the
+roster, the logs and the 3D charts.
 
 </details>
 
