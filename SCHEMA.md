@@ -1043,7 +1043,7 @@ Record format: `docs/codex-format.md`.
 ```js
 // Never throws into the server. emit(fields) is the server's emit; state is the reducer state (read only).
 export function createCodexSource({ state, emit, env = process.env, now = Date.now, log = console })
-// -> { start(), stop(), scanNow(): Promise<void>, enabled(): boolean, setEnabled(bool), status(): {...} }
+// -> { start(), stop(), scanNow(sid?): Promise<void>, enabled(): boolean, setEnabled(bool), status(): {...} }
 // status(): { home, found: bool, enabled: bool, threads: number, lastEventAt: number|null }
 ```
 
@@ -1129,13 +1129,15 @@ Node, as sent to the page, gains:
 
 ### 7.6 Setup: config, the first-run API, and the guarded write
 
-`lib/config.mjs`: `config.json` in the data folder, mode 0600: `{ "codex": false, "onboarded": false }`.
+`lib/config.mjs` (`loadConfig(dataDir)`, `saveConfig(dataDir, config)`): `config.json` in the data folder, mode 0600: `{ "codex": false, "onboarded": false }`.
 Read at start; every change is also logged as a `Config` event so replay and the file agree (the
 file wins at start).
 
-`lib/setup.mjs` exports `setupRoutes(req, res, ctx)` → `true` when it handled the request. `server.mjs`
-calls it first for any path starting `/api/setup`. `ctx`: `{ port, dataDir, version, config, setConfig,
-codex (the source), state, token }`.
+`lib/setup.mjs` exports `async setupRoutes(req, res, ctx)`, which resolves `true` when it handled the
+request. `server.mjs` awaits it first for any path starting `/api/setup`, before its own method check. `ctx`: `{ port, dataDir, version, config, setConfig,
+codex (the source), state, token }`. `setConfig(patch)` is the server's: it merges, saves, logs the `Config`
+event and switches the Codex source on or off. Placeholder versions of `lib/codex.mjs`, `lib/config.mjs` and
+`lib/setup.mjs` with these signatures are on the branch, so each owner can build against the others.
 
 | Method and path | Returns |
 |---|---|
