@@ -218,19 +218,21 @@ the tool's documentation or source code and have not seen it happen.
 |---|---|---|---|
 | Claude Code: desktop app | tree, tools, tokens | yes | seen, Claude Code 2.1.355 |
 | Claude Code: terminal | tree, tools, tokens | yes | docs: your user hooks run there |
-| Claude Code: `claude -p` | tree, tools, tokens; nothing with `--bare` | if it asks | docs: your user hooks load, except with `--bare` |
+| Claude Code: `claude -p` | tree, tools, tokens; nothing with `--bare` | if it asks | docs: your user hooks load, except with `--bare`. Seen: the start and failure of one run that could not log in, labelled `SDK` |
 | Claude Code: VS Code and JetBrains | tree, tools, tokens | yes | docs: hooks run in IDE extensions; neither was tried |
 | Claude Code: Agent SDK | tree, tools, tokens, if the program loads your user settings (the default) | if it asks | docs |
 | Codex: desktop app | tree, tools, tokens | with approval alerts | session files seen; alerts from source |
-| Codex: started by Claude Code's Codex plugin | tree under its caller, tools, tokens | with approval alerts | session files seen; alerts from source |
+| Codex: started by Claude Code's Codex plugin | tree under its caller, tools, tokens | with approval alerts | seen: the thread, its tools and tokens; alerts from source |
 | Codex: terminal | tree, tools, tokens | with approval alerts | source |
 | Codex: editor extension | tree, tools, tokens | with approval alerts | source |
-| Codex: `codex exec` | tree, tools, tokens | with approval alerts | source |
+| Codex: `codex exec` | tree, tools, tokens | with approval alerts | seen; alerts from source |
 
 **Not visible:** cloud sessions of either tool, Codex cloud tasks and ChatGPT conversations.
 
 "Session files seen" is about the files: the Codex reader was written from the structure of real ones
-and is tested on made-up ones. **Codex's approval alerts have not been tried inside Codex.**
+and is tested on made-up ones. A `codex exec` run has also been followed on a real machine, and
+threads from the Codex plugin have appeared there; a desktop app thread has not been followed while it
+runs. **Codex's approval alerts have not been tried inside Codex.**
 
 ### Codex
 
@@ -255,8 +257,15 @@ and is tested on made-up ones. **Codex's approval alerts have not been tried ins
 - **Spawned threads are subagents.** Codex's own background threads, such as approval review, get no
   row; their tokens are added to the parent's figure.
 - **Started by Claude Code.** A thread from the Codex plugin is placed under the Claude Code session
-  or agent that ran a command containing `codex` in the 30 seconds before, in the same folder. This is
-  a guess and is marked `inferred`. With no such command it shows as its own tree.
+  or agent whose shell command ran the plugin's script, `codex-companion`. That call counts while it
+  runs and for 30 seconds after, but no longer than 10 minutes after it began; the same folder is
+  preferred, not required. Without one, a command whose one-line summary mentions `codex` in the 30
+  seconds before is used. This is a guess and is marked `inferred`; with no such call the thread shows
+  as its own tree. It can miss or pick wrongly:
+  - A call that reaches the dashboard after its thread is not linked.
+  - Any command that names the script counts, so a search for that name in another session at the
+    same moment can take the thread.
+  - Calls logged by 0.1 link only by the mention of `codex`, within 30 seconds.
 
 ## Privacy and safety
 
@@ -382,6 +391,8 @@ the log holds:
   100 characters: the command and its description, file path, search pattern or query, web address
   without user name or query part, skill name or a question's heading. Some tools, such as MCP tools,
   get no summary.
+- **For a shell command that names the Codex plugin's script:** a yes/no flag, and nothing more of the
+  command.
 - **For a failed tool call:** up to 160 characters of its error text. This is output from the tool,
   kept because it is what tells you why a row failed.
 - **For a call that starts an agent, workflow or session:** the type, description or title, ids,
@@ -566,8 +577,10 @@ Also not tried:
 - The Windows ARM64 package was built and never run.
 - The macOS packages were never run on a Mac they were downloaded to.
 - `npx` from a git repository was tried only on Windows, with a local repository.
-- Claude Code in a terminal, with `claude -p`, in an editor extension or from the Agent SDK.
-- Codex in a terminal, an editor extension or `codex exec`.
+- Claude Code in an interactive terminal, in an editor extension or from the Agent SDK. Of
+  `claude -p`, only a run that failed at login was seen.
+- Codex in a terminal or an editor extension. A desktop app thread has not been followed while it
+  runs.
 
 Not yet verified in real use:
 
@@ -679,7 +692,7 @@ How the links were worked out, with examples: [FINDINGS.md](FINDINGS.md).
 | Where a Claude Code session runs | `entrypoint` in `sessions/<pid>.json`. `CCDASH_NO_APPFILES=1` turns this off too |
 | Everything about Codex sessions | The format of Codex's session files: [docs/codex-format.md](docs/codex-format.md) |
 | Where a Codex session runs | `originator` in the session file |
-| Placing a Codex plugin thread under its caller | A `Bash` or `PowerShell` command containing `codex`, shortly before, in the same folder |
+| Placing a Codex plugin thread under its caller | A `Bash` or `PowerShell` command that names the plugin's script, `codex-companion`, around the time the thread began |
 
 </details>
 
@@ -766,6 +779,15 @@ $env:CCDASH_CODEX = '1'; .\cc-dashboard.cmd --open
 5. Check that they have no `allowedHttpHookUrls` list without the dashboard's address.
 6. Check that no organisation policy allows managed hooks only.
 7. With a terminal Claude Code, check that it is logged in.
+
+</details>
+
+<details>
+<summary>A session started in a terminal is labelled <code>Desktop app</code> or <code>SDK</code></summary>
+
+The label is what Claude Code reports about itself. `claude -p` reports itself as the SDK. A `claude`
+started from inside a desktop app session, by its shell tool for example, inherits the app's marker
+and is labelled `Desktop app`, and the dashboard then says to answer it there.
 
 </details>
 
