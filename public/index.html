@@ -28,6 +28,13 @@ window.CCDash = (() => {
       return path + (path.includes('?') ? '&' : '?') + 'sample=1';
     },
     focusNode(id) { return !!this.page?.goTo(id); },
+    // a length of waiting or downtime as the wait timer and its receipt write it (9.8): never rounded up
+    brief(ms) {
+      const s = Math.max(0, Math.floor(ms / 1000));
+      if (s < 60) return `${s} s`;
+      return s < 3600 ? `${Math.floor(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.floor(s / 60) % 60} min`;
+    },
+    waitCount(count, longestMs) { return `${count} ${count === 1 ? 'wait' : 'waits'} · longest ${this.brief(longestMs)}`; },
     page: null,   // what onboarding.js and tour.js may do to the page; filled in by the script below
   };
 })();
@@ -86,6 +93,12 @@ main { display: flex; flex-direction: column; min-height: calc(100vh - var(--top
 .credit a:hover { color: var(--text); }
 .credit :focus-visible { outline-offset: 2px; border-radius: 2px; }
 body.open main { margin-right: 380px; }
+/* how long something has waited for you: one line, and a button that opens what is behind it */
+#waitStrip { padding: 8px 12px 0; }
+#waitTimer { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 14px; width: 100%; padding: 5px 12px; border-radius: 7px; text-align: left; line-height: 1.35; }
+#waitTimer b { font-weight: 650; }
+#waitTimer .more { color: var(--muted); }
+body.offline #waitTimer, body.offline #waitTimer .more { color: var(--muted); }
 #toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px; }
 #toolbar label { display: flex; align-items: center; gap: 5px; margin-right: 6px; cursor: pointer; }
 #notify { margin-left: auto; }
@@ -105,8 +118,8 @@ body.open main { margin-right: 380px; }
 #help { position: relative; }
 #helpButton { width: 28px; height: 28px; padding: 0; border-radius: 50%; font-weight: 600; }
 #helpMenu { position: absolute; top: 34px; right: 0; min-width: 160px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 7px; box-shadow: 0 10px 28px #0009; }
-#helpMenu button { display: block; width: 100%; padding: 7px 10px; text-align: left; border-color: transparent; background: none; }
-#helpMenu button:hover, #helpMenu button:focus { background: var(--sel); }
+#helpMenu button, #helpMenu a { display: block; width: 100%; padding: 7px 10px; text-align: left; border: 1px solid transparent; border-radius: 5px; background: none; white-space: nowrap; color: inherit; text-decoration: none; }
+#helpMenu button:hover, #helpMenu button:focus, #helpMenu a:hover, #helpMenu a:focus { background: var(--sel); }
 
 /* One grid template for the column headings and every row, so they line up. */
 .treebox { container-type: inline-size; }
@@ -120,7 +133,7 @@ body.open main { margin-right: 380px; }
 .row:hover { background: var(--hover); }
 .row.sel { background: var(--sel); }
 .row.waiting { background: #3a3120; box-shadow: inset 3px 0 var(--amber); }
-.row.waiting.sel { background: #4b3e21; --muted: #b9bec6; }
+.row.waiting.sel { background: #4b3e21; --muted: #b9bec6; --blue: #85bfff; --red: #ff9494; }
 .row.failed { background: #261e22; box-shadow: inset 3px 0 var(--red); }
 .row.failed.sel { background: #37303a; }
 .row.done > div { opacity: .82; }
@@ -244,6 +257,9 @@ dd.alert.failed { color: var(--red); }
   #sampleBox { order: 9; flex-basis: 100%; }
 }
 @media (max-width: 760px) {
+  /* even on three lines the strip stays under 64 px */
+  #waitStrip { padding-top: 4px; }
+  #waitTimer { padding: 3px 9px; line-height: 1.3; column-gap: 10px; }
   header { gap: 8px; }
   .count .word, #waitBadge .word { display: none; }
   #counts { gap: 8px; }
@@ -302,6 +318,7 @@ dd.alert.failed { color: var(--red); }
       <div id="helpMenu" role="menu" aria-label="Help" hidden>
         <button id="menuSetup" type="button" role="menuitem" tabindex="-1">Setup</button>
         <button id="menuTour" type="button" role="menuitem" tabindex="-1">Take the tour</button>
+        <a id="menuLights" href="/lights" target="_blank" rel="noopener" role="menuitem" tabindex="-1">What each light means</a>
       </div>
     </div>
   </header>
@@ -310,6 +327,7 @@ dd.alert.failed { color: var(--red); }
 </div>
 
 <main>
+  <div id="waitStrip" hidden><button id="waitTimer" type="button"></button></div>
   <div id="toolbar">
     <div id="apps" role="group" aria-label="Show sessions of" hidden>
       <button type="button" data-app="all">All</button>
@@ -390,6 +408,8 @@ dd.alert.failed { color: var(--red); }
 <script src="/show-hud-logs.js"></script>
 <script src="/show-hud-charts.js"></script>
 <script src="/show-hud-solid.js"></script>
+<!-- the list of waits behind a figure, for the wait timer and the Show tab -->
+<script src="/receipt.js"></script>
 
 <script>
 'use strict';
@@ -454,6 +474,7 @@ let setup = null;                // the last reply of /api/setup, null when ther
 let selected = null;             // node id shown in the drawer
 let lastNode = null, detail = null, detailError = '';
 let online = false, lastMessage = 0, lastAttempt = 0, stateNow = 0;
+let showSaysOffline = false;     // whether the Show tab has been told the server is lost
 let snapRun = null, snapAt = 0, runs = [], runsAsked = false, historyError = '';
 
 /* ---------- formatting ---------- */
@@ -740,6 +761,7 @@ function renderChrome() {
   $('#show').hidden = view !== 'show';
   $('#toolbar').hidden = $('#credit').hidden = view === 'show';   // the Show tab has its own credit
   window.Show?.setActive(view === 'show');
+  renderWait();
   $('#strip').hidden = view !== 'snapshot';
   if (snapRun) setText($('#stripText'), `HISTORICAL SNAPSHOT · read only · ${dateTime(snapRun.startedAt)}`);
   $('#finishedBox').hidden = $('#idleBox').hidden = view !== 'live';
@@ -815,6 +837,83 @@ function goTo(id) {
   live.rows.get(id)?.el.scrollIntoView({ block: 'center' });
   return true;
 }
+
+/* ---------- the wait timer (SCHEMA.md 9.8) ---------- */
+
+// The figure is the server's (/api/stats). The page never works a wait out from the tree; it only counts
+// on by itself while the server said a wait was open.
+const ASK_GAP = 5000, ASK_EVERY = 30000;
+const COUNT_ON = 45000;          // an older answer is not counted on from: the computer may have slept
+let stats = null;                // { wait, down, at: when it arrived, held: counting on has stopped }
+let statsAsked = 0, statsSeq = 0, statsSoon = 0, waitingStays = [];
+
+async function askStats() {
+  clearTimeout(statsSoon);
+  statsSoon = 0;
+  statsAsked = Date.now();
+  const mine = ++statsSeq;
+  try {
+    const { today } = await getJSON('/api/stats');
+    if (mine !== statsSeq) return;
+    stats = today?.wait ? { wait: today.wait, down: today.down, at: Date.now() } : null;
+  } catch (err) {
+    // a server without the feed has no line; one that does not answer leaves the last line standing
+    if (mine !== statsSeq || err.message !== '404') return;
+    stats = null;
+  }
+  renderWait();
+}
+
+// after a snapshot: at once, or as soon as five seconds have passed since the last question
+function statsChanged() {
+  const stays = live.nodes.filter(n => n.status === 'waiting').map(n => `${n.id} ${n.waitingSince}`);
+  // something stopped waiting: hold the figure until the server has said what it now is
+  if (stats && waitingStays.some(stay => !stays.includes(stay))) stats.held = true;
+  waitingStays = stays;
+  const due = statsAsked + ASK_GAP - Date.now();
+  if (due <= 0) askStats();
+  else statsSoon ||= setTimeout(askStats, due);
+}
+
+const sameDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
+
+function renderWait() {
+  $('#waitStrip').hidden = view !== 'live' || !stats;
+  if (!stats) return;
+  const { wait, down, at, held } = stats;
+  const until = online ? Date.now() : lastMessage;   // a disconnected page stops at the last thing it heard
+  let more = wait.open && !held && sameDay(at, until) ? until - at : 0;
+  if (!(more > 0 && more < COUNT_ON)) more = 0;
+  const period = CCDash.sample ? 'in this sample' : 'today';
+  const parts = [];
+  if (!wait.count) parts.push(['', [`Nothing has waited for you ${period}.`]]);
+  else {
+    const figure = document.createElement('b');
+    figure.textContent = CCDash.brief(wait.ms + more);
+    parts.push(['', [`Waited for you ${period}: `, figure]]);
+    // a single open wait is also the longest one
+    if (wait.longestMs !== undefined) parts.push(['more', [CCDash.waitCount(wait.count, wait.longestMs + (wait.count === 1 ? more : 0))]]);
+  }
+  if (down?.ms >= 60000) parts.push(['more', [`dashboard off for ${CCDash.brief(down.ms)} ${period}`], 'Waits are counted only while the dashboard is running.']);
+
+  const button = $('#waitTimer');
+  const signature = JSON.stringify(parts.map(([, words, title]) => [words.map(w => w.textContent ?? w), title]));
+  if (button.dataset.signature === signature) return;
+  button.dataset.signature = signature;
+  button.replaceChildren(...parts.flatMap(([className, words, title]) => {
+    const span = document.createElement('span');
+    span.className = className;
+    if (title) span.title = title;
+    span.append(...words);
+    return [span, ' '];
+  }));
+}
+
+$('#waitTimer').disabled = !window.Receipt;
+$('#waitTimer').onclick = e => {
+  e.currentTarget.focus();   // not every browser focuses a clicked button, and focus returns here
+  window.Receipt?.open({ scope: 'today' });
+};
 
 /* ---------- drawer ---------- */
 
@@ -1066,6 +1165,9 @@ CCDash.onSample(on => {
   setNodes(live, []);
   runs = [];
   runsAsked = false;
+  stats = null;
+  waitingStays = [];
+  askStats();
   if (view === 'snapshot') view = 'history';
   renderTree(live);
   renderRuns();
@@ -1094,6 +1196,12 @@ function apply(state) {
   trackWaiting();
   window.Show?.setNodes(live.nodes);
   if (view === 'live') renderDrawer();
+  statsChanged();
+  // a snapshot again: the Show tab may go back to counting (9.6)
+  if (showSaysOffline) {
+    showSaysOffline = false;
+    window.Show?.setOnline?.(true);
+  }
 }
 
 function setOnline(on) {
@@ -1103,6 +1211,10 @@ function setOnline(on) {
   setText($('#conn .sign'), on ? '●' : '⚠');
   setText($('#conn .word'), on ? 'Connected' : lastMessage ? `Disconnected · last update ${timeOfDay(lastMessage)}` : 'Cannot reach server');
   $('#conn').title = $('#conn .word').textContent;
+  if (!on && !showSaysOffline) {
+    showSaysOffline = true;
+    window.Show?.setOnline?.(false);
+  }
 }
 
 let stream = null, retry = 0;
@@ -1165,7 +1277,7 @@ $('#copy').onclick = () => navigator.clipboard.writeText(detail?.transcript || '
 
 /* ---------- help menu ---------- */
 
-const helpItems = () => [...document.querySelectorAll('#helpMenu button:not([hidden])')];
+const helpItems = () => [...document.querySelectorAll('#helpMenu [role="menuitem"]:not([hidden])')];
 function toggleHelp(open, refocus) {
   $('#helpMenu').hidden = !open;
   $('#helpButton').setAttribute('aria-expanded', open);
@@ -1175,6 +1287,7 @@ function toggleHelp(open, refocus) {
 $('#helpButton').onclick = () => toggleHelp($('#helpMenu').hidden, true);
 $('#menuSetup').onclick = () => { toggleHelp(false, true); CCDash.openSetup('found'); };
 $('#menuTour').onclick = $('#tourInvite').onclick = () => { toggleHelp(false, true); CCDash.startTour(); };
+$('#menuLights').onclick = () => toggleHelp(false, true);
 $('#help').addEventListener('keydown', e => {
   if ($('#helpMenu').hidden) {
     if (e.key === 'ArrowDown') { e.preventDefault(); toggleHelp(true); }
@@ -1185,13 +1298,15 @@ $('#help').addEventListener('keydown', e => {
   if (to !== undefined) { e.preventDefault(); items[to % items.length].focus(); }
   if (e.key === 'Escape') { e.stopPropagation(); toggleHelp(false, true); }
   if (e.key === 'Tab') toggleHelp(false);
+  // a link does not answer to Space by itself, as a menu item should
+  if (e.key === ' ' && document.activeElement === $('#menuLights')) { e.preventDefault(); $('#menuLights').click(); }
 });
 addEventListener('pointerdown', e => { if (!$('#help').contains(e.target)) toggleHelp(false); });
 // the menu holds what onboarding.js and tour.js bring; both load after this script
 addEventListener('DOMContentLoaded', () => {
   $('#menuSetup').hidden = !CCDash.openSetup;
   $('#menuTour').hidden = $('#tourInvite').hidden = !CCDash.startTour;
-  $('#help').hidden = !CCDash.openSetup && !CCDash.startTour;
+  $('#help').hidden = false;
 });
 
 // the drawer starts below the header and banner, whose height varies
@@ -1204,6 +1319,9 @@ setInterval(() => {
   ticks++;
   // pings arrive every 15 s; long silence means the stream is dead even without an error
   if (Date.now() - Math.max(lastMessage, lastAttempt) > 40000) { setOnline(false); connect(); }
+  // at least once a minute, and at once when the day has turned
+  if (online && (Date.now() - statsAsked >= ASK_EVERY || (stats && !sameDay(stats.at, Date.now()) && Date.now() - statsAsked >= ASK_GAP))) askStats();
+  renderWait();
   if (!online) return;
   if (view !== 'show') for (const row of live.rows.values()) updateTime(live, row);
   if (view === 'history') { renderRuns(); if (ticks % 5 === 0) loadRuns(); }
