@@ -10,7 +10,9 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, saveConfig } from '../lib/config.mjs';
-import { CODEX_EVENTS, HTTP_EVENTS, codexCommand, hooksStatus, installHooks, previewHooks, removeHooks } from '../lib/hooks.mjs';
+import {
+  CODEX_EVENTS, HTTP_EVENTS, claudeVersion, codexCommand, hooksInstalled, hooksStatus, installHooks, interruptStatus, previewHooks, removeHooks,
+} from '../lib/hooks.mjs';
 import { setupRoutes } from '../lib/setup.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -421,7 +423,9 @@ test('GET /api/setup describes both tools', async t => {
   assert.deepEqual([fresh.version, fresh.firstRun, fresh.token, fresh.onboarded, fresh.sample], ['9.9.9', true, TOKEN, false, true]);
   assert.deepEqual(fresh.codex, {
     found: false, folder: env.CODEX_HOME, hooks: 'missing', missing: CODEX_EVENTS, reading: false, sessions: 0, lastEventAt: null, surfaces: [],
+    heard: { hook: null, files: null, ask: null },
   });
+  assert.deepEqual([fresh.claude.heard, fresh.claude.version, fresh.claude.interrupt], [{ hook: null }, null, 'unknown']);
   assert.ok(!('reading' in fresh.claude));
 
   fs.mkdirSync(env.CODEX_HOME);
@@ -570,4 +574,309 @@ test('other paths are left to the server', async t => {
   assert.equal((await call('GET', '/api/setups')).status, 418);
   assert.equal((await call('GET', '/api/state')).status, 418);
   assert.equal((await call('GET', '/api/setup/other')).status, 404);
+});
+
+// ---- which Claude Code is in use ----
+
+const DAY = 24 * 60 * 60 * 1000;
+
+// A made-up session file of Claude Code, `days` old.
+function transcript(env, lines, { project = 'C--made-up-project', name = 'made-up-session', days = 0 } = {}) {
+  const file = path.join(env.CLAUDE_CONFIG_DIR, 'projects', project, `${name}.jsonl`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  write(file, `${lines.map(l => (typeof l === 'string' ? l : JSON.stringify(l))).join('\n')}\n`);
+  const when = new Date(Date.now() - days * DAY);
+  fs.utimesSync(file, when, when);
+  return file;
+}
+const used = (env, version, options) => transcript(env, [{ type: 'user', version }], options);
+const version = (env, options) => claudeVersion(env, { fresh: true, ...options });
+
+test('the version is the lowest one in recent use, compared part by part as numbers', () => {
+  const { env } = sandbox();
+  assert.equal(version(env), null, 'no folder at all');
+  fs.mkdirSync(path.join(env.CLAUDE_CONFIG_DIR, 'projects', 'empty'), { recursive: true });
+  assert.equal(version(env), null, 'no files');
+  used(env, '2.2.0', { name: 'a' });
+  used(env, '2.1.1000', { name: 'b', project: 'another-project' });
+  assert.equal(version(env), '2.1.1000');
+  used(env, '2.1.335', { name: 'c' });
+  assert.equal(version(env), '2.1.335');
+  used(env, '2.1.10', { name: 'd' });
+  used(env, '2.1.9', { name: 'e' });
+  assert.equal(version(env), '2.1.9');
+  transcript(env, [{ version: '1.0.0' }, { version: '3.0.0' }], { name: 'e' });
+  assert.equal(version(env), '2.1.10', 'the last line of a file speaks for it');
+});
+
+test('only a top-level version of a recent session file counts', () => {
+  const { env } = sandbox();
+  const projects = path.join(env.CLAUDE_CONFIG_DIR, 'projects');
+  transcript(env, [
+    { type: 'user', version: '2.1.400' },
+    { message: { version: '1.0.0' } },
+    { toolUseResult: '{"version":"1.0.1"}' },
+    { version: '2.1' }, { version: '2.1.0-beta.1' }, { version: 'v2.0.0' }, { version: 1 },
+    [{ version: '1.0.2' }], '"version"', 'null', 'not JSON "version":"1.0.3"',
+    '{"type":"assistant","version":"1.0.4"', // half written
+  ]);
+  assert.equal(version(env), '2.1.400');
+
+  used(env, '1.0.0', { name: 'last-week', days: 8 });
+  assert.equal(version(env), '2.1.400', 'older than 7 days');
+  used(env, '2.1.399', { name: 'this-week', days: 6 });
+  assert.equal(version(env), '2.1.399');
+
+  // agents' transcripts lie deeper, and other files are not session files
+  used(env, '1.1.0', { project: path.join('C--made-up-project', 'sid', 'subagents'), name: 'agent-a1' });
+  write(path.join(projects, 'loose.jsonl'), '{"version":"1.2.0"}\n');
+  write(path.join(projects, 'C--made-up-project', 'notes.json'), '{"version":"1.3.0"}\n');
+  fs.mkdirSync(path.join(projects, 'C--made-up-project', 'folder.jsonl'));
+  assert.equal(version(env), '2.1.399');
+});
+
+test('only the last 256 KB of a file are read, and a line cut by that is passed over', () => {
+  const { env } = sandbox();
+  const big = 'x'.repeat(300 * 1024);
+  transcript(env, [{ version: '1.0.0' }, { pad: big }]);
+  assert.equal(version(env), null, 'the huge last line has no version, and what is before it is out of reach');
+  transcript(env, [{ pad: big, version: '1.0.1' }]);
+  assert.equal(version(env), null, 'the line that was cut is not read');
+  transcript(env, [{ pad: big }, { version: '2.1.340' }, { pad: 'x'.repeat(200 * 1024), version: '2.1.338' }]);
+  assert.equal(version(env), '2.1.338', 'a long line that fits is read whole');
+  transcript(env, [{ pad: big }, { version: '2.1.341' }]);
+  assert.equal(version(env), '2.1.341');
+});
+
+test('only the 30 newest files are read', () => {
+  const { env } = sandbox();
+  for (let i = 0; i < 29; i++) used(env, '2.1.400', { name: `new-${i}`, days: 1 });
+  used(env, '2.1.300', { name: 'thirtieth', days: 2 });
+  used(env, '1.0.0', { name: 'thirty-first', days: 3 });
+  assert.equal(version(env), '2.1.300');
+});
+
+test('no more than 5,000 files are looked at', t => {
+  const { env } = sandbox();
+  const entry = (name, folder) => ({ name, isDirectory: () => folder, isSymbolicLink: () => false });
+  const projects = path.join(env.CLAUDE_CONFIG_DIR, 'projects');
+  const list = t.mock.method(fs, 'readdirSync', dir => (dir === projects
+    ? ['p1', 'p2', 'p3'].map(n => entry(n, true))
+    : Array.from({ length: 3000 }, (_, i) => entry(`s${i}.jsonl`, false))));
+  const stat = t.mock.method(fs, 'statSync', () => ({ isFile: () => false }));
+  assert.equal(version(env), null);
+  assert.equal(stat.mock.callCount(), 5000);
+  assert.equal(list.mock.callCount(), 3, 'the third folder is listed, and no file of it is looked at');
+});
+
+test('a folder or file that cannot be read says nothing, and nothing is thrown', t => {
+  const { env } = sandbox();
+  const locked = path.dirname(used(env, '1.0.0', { project: 'locked' }));
+  used(env, '2.1.400', { project: 'open' });
+  const list = fs.readdirSync;
+  const open = fs.openSync;
+  const denied = () => { throw Object.assign(new Error('made to fail'), { code: 'EACCES' }); };
+  const folders = t.mock.method(fs, 'readdirSync', (dir, ...rest) => (dir === locked ? denied() : list(dir, ...rest)));
+  assert.equal(version(env), '2.1.400');
+  folders.mock.restore();
+  const files = t.mock.method(fs, 'openSync', (file, ...rest) => (String(file).startsWith(locked) ? denied() : open(file, ...rest)));
+  assert.equal(version(env), '2.1.400');
+  files.mock.restore();
+  const blocked = sandbox();
+  fs.mkdirSync(blocked.env.CLAUDE_CONFIG_DIR);
+  write(path.join(blocked.env.CLAUDE_CONFIG_DIR, 'projects'), 'a file where the folder should be');
+  assert.equal(version(blocked.env), null);
+  assert.equal(claudeVersion({ CLAUDE_CONFIG_DIR: 7 }), null);
+});
+
+test('the version is kept for a minute', () => {
+  const { env } = sandbox();
+  const now = Date.now();
+  used(env, '2.1.400', { name: 'a' });
+  assert.equal(claudeVersion(env, { now }), '2.1.400');
+  used(env, '2.1.300', { name: 'b' });
+  assert.equal(claudeVersion(env, { now: now + 59_000 }), '2.1.400');
+  assert.equal(claudeVersion(env, { now: now + 61_000 }), '2.1.300');
+  used(env, '2.1.200', { name: 'c' });
+  assert.equal(claudeVersion(env, { now: now + 62_000, fresh: true }), '2.1.200');
+});
+
+// ---- the Interrupt hook ----
+
+const INTERRUPT = 'The Interrupt hook, which lets the dashboard see a turn stopped with Esc,';
+const USED = v => `the oldest Claude Code used here in the last 7 days is ${v}`;
+const SENTENCE = {
+  adds: v => `${INTERRUPT} will be added: ${USED(v)}, and the hook needs 2.1.335 or later.`,
+  old: (v, tense, done = 'left out') => `${INTERRUPT} ${tense} ${done}: ${USED(v)}, older than the 2.1.335 the hook needs.`,
+  unknown: (tense, done = 'left out') => `${INTERRUPT} ${tense} ${done}: no Claude Code version could be read from the sessions of the last 7 days, and the hook needs 2.1.335 or later.`,
+};
+const CASES = [
+  { name: 'eligible', found: '2.1.335', adds: true, before: 'off', after: 'on', show: SENTENCE.adds('2.1.335'), note: null },
+  { name: 'old', found: '2.1.334', adds: false, before: 'old', after: 'old', show: SENTENCE.old('2.1.334', 'will be'), note: SENTENCE.old('2.1.334', 'was') },
+  { name: 'unknown', found: null, adds: false, before: 'unknown', after: 'unknown', show: SENTENCE.unknown('will be'), note: SENTENCE.unknown('was') },
+];
+const EVERY = ['SessionStart', ...HTTP_EVENTS];
+const interrupts = file => (read(file).hooks?.Interrupt ?? []).flatMap(g => g.hooks);
+const ourInterrupt = (port = 58431) => ({ type: 'http', url: `http://127.0.0.1:${port}/hook`, timeout: 2 });
+
+for (const { name, found, adds, before, after: installed, show, note } of CASES) {
+  test(`Interrupt, ${name}: show, install, status and remove`, () => {
+    const { env, settings } = sandbox();
+    if (found) used(env, found);
+    const original = JSON.stringify({ model: 'x' }, null, 4);
+    write(settings, original);
+
+    const shown = hooks(env, 'show').trimEnd();
+    assert.ok(shown.includes(`\n\n${show}\n\n`), shown);
+    assert.ok(shown.includes(`Added to each of these ${HTTP_EVENTS.length + adds} events`));
+    assert.equal(/TeammateIdle, Interrupt/.test(shown), adds);
+    assert.equal(previewHooks('claude', { env }).text, shown, 'the preview says the same');
+    assert.deepEqual(interruptStatus({ env }), { version: found, interrupt: before });
+
+    const out = hooks(env, 'install');
+    assert.equal(out.includes(`${INTERRUPT}`), !adds, out);
+    if (note) assert.ok(out.includes(`\n${note}\n`), out);
+    assert.deepEqual(interrupts(settings), adds ? [ourInterrupt()] : []);
+    assert.deepEqual(read(settings).hooks.Interrupt, adds ? [{ hooks: [ourInterrupt()] }] : undefined, 'no matcher');
+    assert.deepEqual(hooksStatus('claude', { env }), { hooks: 'installed', missing: [] });
+    assert.deepEqual(interruptStatus({ env }), { version: found, interrupt: installed });
+
+    const written = fs.readFileSync(settings, 'utf8');
+    assert.match(hooks(env, 'install'), /Nothing changed/);
+    assert.equal(fs.readFileSync(settings, 'utf8'), written);
+    const again = installHooks('claude', { env });
+    assert.deepEqual([again.changed, again.added, again.notes], [false, [], note ? [note] : []]);
+
+    hooks(env, 'remove');
+    assert.equal(fs.readFileSync(settings, 'utf8'), original);
+    assert.deepEqual(installHooks('claude', { env }).added, adds ? [...EVERY, 'Interrupt'] : EVERY);
+  });
+}
+
+test('Interrupt: a version that has since dropped takes ours out again', () => {
+  const { env, settings } = sandbox();
+  used(env, '2.1.355', { name: 'a' });
+  installHooks('claude', { env });
+  used(env, '2.1.200', { name: 'b' });
+  claudeVersion(env, { fresh: true });
+  assert.deepEqual(interruptStatus({ env }), { version: '2.1.200', interrupt: 'on' }, 'it is in the file until the next install');
+  assert.ok(previewHooks('claude', { env }).text.includes(SENTENCE.old('2.1.200', 'will be', 'taken out')));
+  const result = installHooks('claude', { env });
+  assert.deepEqual([result.changed, result.added, result.notes], [true, [], [SENTENCE.old('2.1.200', 'was', 'taken out')]]);
+  assert.ok(!('Interrupt' in read(settings).hooks));
+  assert.deepEqual(hooksStatus('claude', { env }), { hooks: 'installed', missing: [] });
+});
+
+test('Interrupt: remove takes ours out when the version is old by then', () => {
+  const { env, settings } = sandbox();
+  used(env, '2.1.355');
+  installHooks('claude', { env });
+  fs.rmSync(path.join(env.CLAUDE_CONFIG_DIR, 'projects'), { recursive: true });
+  claudeVersion(env, { fresh: true });
+  removeHooks('claude', { env });
+  assert.ok(!fs.existsSync(settings));
+});
+
+test('someone else\'s Interrupt hook is never touched', () => {
+  const theirs = { matcher: '', hooks: [{ type: 'http', url: 'http://127.0.0.1:40000/hook' }, say] };
+  for (const [found, adds] of [['2.1.355', true], ['2.1.100', false], [null, false]]) {
+    const { env, settings } = sandbox();
+    if (found) used(env, found);
+    const original = `${JSON.stringify({ hooks: { Interrupt: [theirs] } }, null, 2)}\n`;
+    write(settings, original);
+    assert.notEqual(interruptStatus({ env }).interrupt, 'on');
+    assert.equal(previewHooks('claude', { env }).text.includes('taken out'), false);
+    installHooks('claude', { env });
+    assert.deepEqual(read(settings).hooks.Interrupt, [theirs, ...(adds ? [{ hooks: [ourInterrupt()] }] : [])], found);
+    assert.equal(installHooks('claude', { env }).changed, false);
+    removeHooks('claude', { env });
+    assert.equal(fs.readFileSync(settings, 'utf8'), original);
+  }
+});
+
+test('installing over a file that 0.2 wrote adds only Interrupt, and that file was never partial', () => {
+  const { env, settings } = sandbox();
+  used(env, '2.1.355');
+  const http = { hooks: [{ type: 'http', url: 'http://127.0.0.1:58431/hook', timeout: 2 }] };
+  const start = { hooks: [{ type: 'command', command: process.execPath.replaceAll('\\', '/'), args: [forwarder.replaceAll('\\', '/')], async: true, timeout: 5 }] };
+  const old = { model: 'x', hooks: Object.fromEntries([['SessionStart', [start]], ...HTTP_EVENTS.map(e => [e, [http]])]) };
+  write(settings, old);
+  assert.deepEqual(hooksStatus('claude', { env }), { hooks: 'installed', missing: [] });
+  assert.deepEqual(interruptStatus({ env }), { version: '2.1.355', interrupt: 'off' });
+  const result = installHooks('claude', { env });
+  assert.deepEqual([result.changed, result.added, result.notes], [true, ['Interrupt'], []]);
+  assert.deepEqual(read(settings), { ...old, hooks: { ...old.hooks, Interrupt: [http] } });
+  removeHooks('claude', { env });
+  assert.deepEqual(read(settings), { model: 'x' });
+});
+
+test('Interrupt is no part of being connected', () => {
+  const { env, settings } = sandbox();
+  used(env, '2.1.355');
+  installHooks('claude', { env });
+  assert.equal(hooksInstalled(env), true);
+  assert.deepEqual(interruptStatus({ env, port: 58456 }), { version: '2.1.355', interrupt: 'off' }, 'ours, but for another port');
+
+  write(settings, { hooks: { Interrupt: [{ hooks: [ourInterrupt()] }] } });
+  assert.deepEqual(hooksStatus('claude', { env }), { hooks: 'missing', missing: EVERY });
+  assert.equal(hooksInstalled(env), false);
+  assert.equal(interruptStatus({ env }).interrupt, 'on');
+
+  write(settings, '{ "hooks');
+  assert.deepEqual(interruptStatus({ env }), { version: '2.1.355', interrupt: 'off' });
+  assert.deepEqual(hooksStatus('claude', { env }), { hooks: 'missing', missing: EVERY });
+});
+
+// ---- Interrupt and the connection check, over the API ----
+
+for (const { name, found, adds, before, after: installed, show, note } of CASES) {
+  test(`the API, ${name}: status, preview, connect and disconnect`, async t => {
+    const { env, settings, post, call } = await api(t);
+    if (found) used(env, found);
+    const status = async () => (await call('GET', '/api/setup')).body.claude;
+    const first = await status();
+    assert.deepEqual([first.version, first.interrupt], [found, before]);
+    assert.ok((await call('GET', '/api/setup/preview?tool=claude')).body.text.includes(show));
+
+    const { body } = await post('/api/setup/hooks', { tool: 'claude', action: 'install' });
+    assert.deepEqual([body.ok, body.added, body.note], [true, adds ? [...EVERY, 'Interrupt'] : EVERY, note ?? '']);
+    const now = await status();
+    assert.deepEqual([now.hooks, now.missing, now.interrupt], ['installed', [], installed]);
+    const again = (await post('/api/setup/hooks', { tool: 'claude', action: 'install' })).body;
+    assert.deepEqual([again.added, again.backup, again.note], [[], null, note ?? '']);
+
+    assert.equal((await post('/api/setup/hooks', { tool: 'claude', action: 'remove' })).body.ok, true);
+    assert.ok(!fs.existsSync(settings));
+    assert.equal((await status()).interrupt, before);
+  });
+}
+
+test('where a version is found, a write is still refused, and a request cannot ask for the hook', async t => {
+  const eligible = await api(t);
+  used(eligible.env, '2.1.355');
+  const install = { tool: 'claude', action: 'install' };
+  for (const change of [{ Origin: 'http://evil.test' }, { Origin: undefined }, { 'X-CCDash-Token': 'cd'.repeat(32) }, { 'Content-Type': 'text/plain' }, { Host: 'evil.test' }]) {
+    assert.equal((await eligible.post('/api/setup/hooks', install, change)).status, 403, JSON.stringify(change));
+  }
+  assert.ok(!fs.existsSync(eligible.settings));
+
+  const old = await api(t);
+  used(old.env, '2.1.100');
+  const { body } = await old.post('/api/setup/hooks', { ...install, interrupt: true, version: '9.9.9', env: {} });
+  assert.deepEqual(body.added, EVERY);
+  assert.deepEqual(interrupts(old.settings), []);
+});
+
+test('what the reducer has heard is passed through as it is', async t => {
+  const { ctx, call } = await api(t);
+  const tools = async () => (await call('GET', '/api/setup')).body;
+  const none = await tools();
+  assert.deepEqual([none.claude.heard, none.codex.heard], [{ hook: null }, { hook: null, files: null, ask: null }], 'no state.heard at all');
+
+  const seen = n => ({ first: n, last: n + 5, count: n + 1 });
+  ctx.state.heard = { claude: { hook: seen(10) }, codex: { hook: seen(20), files: null, ask: seen(30) } };
+  const some = await tools();
+  assert.deepEqual([some.claude.heard, some.codex.heard], [{ hook: seen(10) }, { hook: seen(20), files: null, ask: seen(30) }]);
+  assert.deepEqual([some.claude.lastEventAt, some.claude.sessions], [null, 0], 'the rest is as it was');
+  assert.ok(!('version' in some.codex) && !('interrupt' in some.codex));
 });

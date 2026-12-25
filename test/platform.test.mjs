@@ -186,6 +186,19 @@ test('a settings file that cannot be read as JSON is left alone', () => {
   assert.equal(backups(file).length, 0);
 });
 
+test('the version of Claude Code is read where Claude Code keeps its sessions', () => {
+  const config = temp();
+  const { home, env } = sandbox();
+  const session = (folder, version) => {
+    fs.mkdirSync(path.join(folder, 'projects', 'made-up'), { recursive: true });
+    fs.writeFileSync(path.join(folder, 'projects', 'made-up', 's.jsonl'), `${JSON.stringify({ version })}\r\n`);
+  };
+  session(path.join(home, '.claude'), '2.1.101');
+  session(config, '2.1.102');
+  assert.match(hooks(env, 'show'), /used here in the last 7 days is 2\.1\.101,/);
+  assert.match(hooks({ ...env, CLAUDE_CONFIG_DIR: config }, 'show'), /used here in the last 7 days is 2\.1\.102,/);
+});
+
 // ---- the programs as they are started ----
 
 async function freePort() {
