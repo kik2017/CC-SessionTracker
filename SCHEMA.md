@@ -1537,6 +1537,13 @@ read. The line also holds the tool's input, which is never stored or logged. If 
 (an older Claude Code, a tool that writes none, a transcript that cannot be read), nothing changes
 and the first limit above applies. Codex has no such hint.
 
+A `call-started` line written before the wait began is not an answer to it and is ignored: a
+dialog can open while its tool is already running. The node's tool is that of its latest
+`PreToolUse`, so if Claude Code ever began a second call while a prompt for the first was still
+open, the second call's start would end the wait early. That errs low, like every other doubt
+here. The reader looks again only when the transcript has grown, and gives up on a line that more
+than 256 KB of later writing has pushed out of reach.
+
 A `PermissionRequest` for a node whose wait a downtime has cut begins a new wait, although the
 node never left `waiting`: the answer to the old question may have gone unrecorded.
 
