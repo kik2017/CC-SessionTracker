@@ -25,14 +25,14 @@ This is an unofficial fan project, not affiliated with or endorsed by Anthropic 
 
 Codex waits are not counted yet. Older versions are in [CHANGELOG.md](CHANGELOG.md).
 
-![The Show tab in Wide: a glowing brain in the middle, surrounded by an event stream, agent roster, charts and three 3D charts](docs/show-wide.jpg)
+![The Show tab in Wide on the sample run: a brain turned yellow behind a WAITING FOR A HUMAN clock, the time waited for under it, surrounded by an event stream, agent roster, charts and three 3D charts](docs/show-wide.jpg)
 
 <details>
 <summary>See the live session tree and the vertical layout for clips</summary>
 
-![The Live tab: a Claude Code session with its subagents, a workflow and a Codex thread it started, with one subagent failed and one waiting for input](docs/live-tree.jpg)
+![The Live tab on the sample run: a line saying how long sessions have waited, above a Claude Code session with its subagents, a workflow and a Codex thread it started, with one subagent failed and one waiting for input](docs/live-tree.jpg)
 
-<img src="docs/show-portrait.jpg" alt="The Show tab in Portrait, for vertical clips" width="420">
+<img src="docs/show-portrait.jpg" alt="The Show tab in Portrait on the sample run, for vertical clips: a globe turned yellow behind the waiting clock, labelled SAMPLE" width="420">
 
 </details>
 
@@ -455,7 +455,8 @@ Never command output, diffs, file contents, the script Codex writes to run its t
 messages or reasoning. Turning tracking off keeps what is already in the log.
 
 **The receipt** behind the wait figures shows the same redacted one-line summaries the log already held.
-Nothing more is kept for it. On the Show tab with **Show names** off, it shows no names or summaries.
+Nothing more is kept for it. On the Show tab with **Show names** off, it shows no names or summaries,
+only tags and the kind of each event with the tool's name, such as `Tool began to run · Bash`.
 
 **Redaction.** Before text is stored, the dashboard replaces these with `[redacted]`:
 
@@ -487,8 +488,8 @@ start fresh, stop the server and delete `events.jsonl`.
 
 ## Using the dashboard
 
-The `?` button in the header holds `Setup` and `Take the tour`. The tour walks through five steps on
-the sample run and only starts when you ask.
+The `?` button in the header holds `Setup`, `Take the tour` and `What each light means`. The tour walks
+through five steps on the sample run and only starts when you ask.
 
 ### Live
 
@@ -517,6 +518,8 @@ the sample run and only starts when you ask.
 - **Click a row** for its recent events, token breakdown, and the path to its transcript.
 - Uncheck **Show finished** to hide completed work, or **Show idle** to hide idle rows. Failed items
   stay visible.
+
+<img src="docs/receipt.jpg" alt="The receipt open over the Live tab in the sample run: three waits with their times, who waited and what began and ended them, one of them still open, and the counted total" width="640">
 
 ### History and token counts
 
@@ -550,9 +553,9 @@ the tracker cannot know. The app shows the same page at `/lights`, linked from t
 Show tab's gear menu.
 
 - **The waiting clock:** while a session in the tree waits for you, the centrepiece turns yellow under
-  `WAITING FOR A HUMAN` with a clock. The foot then keeps the total, such as
-  `WAITED FOR A HUMAN 2M 40S · 3 WAITS`. Click either, or the `Waits` button, for the receipt. Codex
-  waits are not counted.
+  `WAITING FOR A HUMAN` with a clock. The foot shows the total, such as
+  `WAITED FOR A HUMAN 2M 40S · 3 WAITS`, and keeps it when the wait is over. Click either, or the
+  `Waits` button, for the receipt. Codex waits are not counted.
 - **Idle and disconnected look it:** with nothing working, nothing streams or spins: there is a slow
   heartbeat, and clocks go on counting. If the page loses the server, it dims and says `DISCONNECTED`.
 - **Which tree:** pick a live root or a past run. **Replay** plays a run in about 15 seconds and holds
@@ -575,7 +578,8 @@ Show tab's gear menu.
 - **Gear:** the power setting is behind the gear button.
 - **Save image** downloads a PNG; **Record clip** downloads an MP4 video where the browser can record
   one, otherwise WebM, and the button says which. Both capture the display only. X and Instagram
-  generally want MP4, so convert a WebM clip before posting.
+  generally want MP4, so convert a WebM clip before posting. While a clip records, the picture keeps
+  its size, and **Wide** and **Portrait** cannot be switched.
 - **Every picture says where it comes from:** `LIVE`, `REPLAY`, `SAMPLE` or `DISCONNECTED` is drawn into
   each saved image and clip.
 - **Show hides names, prompts, paths and commands by default.** Tool names, counts, token usage and
