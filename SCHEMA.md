@@ -1596,15 +1596,18 @@ An unknown run or node answers `404` with `{}`.
   gap appears where it happened.
 - **Codex waits.** A Codex node is `waiting` only through a Codex approval hook (7.4), so a Codex
   wait exists only when approval alerts are really connected. Whether such waits are *counted* by
-  these two feeds is one switch: `CCDASH_CODEX_WAITS=1` counts them, `=0` leaves them out, and
-  without it the constant `CODEX_WAITS` in `lib/stats.mjs` decides. It is `false` until the alerts
-  have been seen working on a real Codex. Left out, a Codex wait is in neither feed; the tree still
-  shows the node as `waiting`, as in 0.2.
+  these two feeds is a release decision in the code, not a setting: the constant `CODEX_WAITS` in
+  `lib/stats.mjs`. It is `false` until the alerts have been seen working on a real Codex, and no
+  environment variable, option or page control changes it, so nobody can turn on a figure that has
+  not been proven. Left out, a Codex wait is in neither feed; the tree still shows the node as
+  `waiting`, as in 0.2. "What each light means" says so, and why.
 - The sample: `scripts/make-sample.mjs` gives the sample run two finished waits that overlap each
   other, as well as the wait still open at its end, so the union rule can be checked by hand. The
   expected figures are written as a comment in that script and asserted in `test/stats.test.mjs`.
   The sample holds no downtime. Its open wait is a Claude node, so the clock runs in the sample
-  whatever the Codex switch says.
+  whatever `CODEX_WAITS` says. The server moves the sample to end just now at least every 15
+  minutes (7.9), so that open wait never reads more than about 17 minutes however long the sample
+  is left on screen.
 - There is no figure for sessions, agents, tokens or tool calls in 0.3, and no week.
 
 `lib/stats.mjs` exports `periodStats(state, { now, sample, codexWaits })` and
@@ -1727,10 +1730,19 @@ saved image and clip:
 
 **What a style does.** Section 6 said the centrepiece never changes hue with state; that is
 overridden for one state. While `scene.state` is `waiting` the centrepiece takes
-`ShowTheme.status.waiting` in place of ice, and everything that travels, spins or streams in it
-stops. A slow, even pulse of its glow (one cycle in 2 s or more) is allowed, because waiting is the
-one thing being said. The change takes at most 0.6 s each way. With `reducedMotion` it is the
-colour change alone. Nodes keep their own marks and rings throughout.
+`ShowTheme.status.waiting` in place of ice. What else it does depends on whether anything is
+still working (`scene.totals.working`), because the picture must not show less than is true:
+
+- **Waiting, and nothing working:** everything that travels, spins or streams stops. A slow, even
+  pulse of the centrepiece's glow (one cycle in 2 s or more) is allowed, because waiting is the one
+  thing being said.
+- **Waiting, while others still work:** the centrepiece is yellow and the clock runs, and the
+  sessions that are working keep what is theirs: the steady motion that says something is working,
+  and a pulse for each of their real events, at their own nodes. A viewer reads both "it is waiting
+  for a human" and "these others are still busy" from the same picture.
+
+The change of colour takes at most 0.6 s each way. With `reducedMotion` it is the colour change
+alone. Nodes keep their own marks and rings throughout.
 
 **The receipt.** Clicking the clock or the foot's waited figure opens the receipt of 9.11 for the
 same scope. The toolbar's Session group gets a `Waits` button that does the same, so it can be
