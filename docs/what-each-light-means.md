@@ -140,9 +140,12 @@ two can differ.
 
 ## Around the picture
 
-- **Waiting strip** (Jarvis, live tree): every node marked waiting, in any tree, with an age. The age is
-  counted from when the node began waiting. Unlike the clock, it includes time the dashboard was off and
-  the run time of an approved command not yet reported. The strip is not in saved images or clips.
+- **Waiting strip** (Jarvis, live tree): every node marked waiting, in any tree, with an age counted from
+  when the node began waiting. For a wait that is still being counted, the age can include the run time of
+  an approved command not yet reported. Where the dashboard stopped or the computer slept while a node
+  waited, there is no age: it reads `since 20:41`, with the date when that was not today, because the
+  tracker cannot say how long the wait has lasted. A new question from that node starts an age again from
+  that question. The strip is not in saved images or clips.
 - **Gear menu:** the drawing time and frame rate are measurements of your browser. They say nothing
   about your sessions.
 - **Messages:** `LOADING`, `NO SESSIONS YET` and `COULD NOT LOAD THIS RUN` mean what they say.

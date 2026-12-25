@@ -511,8 +511,9 @@ through five steps on the sample run and only starts when you ask.
   in the browser you keep it open in.
 - A working row that has been silent for 10 minutes says `no activity for` and how long.
 - **The wait line** above the tree reads, for example, `Waited for you today: 47 min`, then
-  `3 waits · longest 21 min`, and how long the dashboard was off if it was. Two sessions waiting at once
-  are counted once, and figures round down.
+  `3 waits · longest 21 min`. If the dashboard was stopped or the computer slept today it adds
+  `dashboard off for 2 h 10 min today`, and on the day its record begins, `recording since 14:02`. Two
+  sessions waiting at once are counted once, and figures round down.
 - **The receipt.** Click the line for every wait behind the figure: who, from when to when, the events
   that began and ended it, and each stretch the dashboard was not running.
 - **Click a row** for its recent events, token breakdown, and the path to its transcript.
@@ -571,8 +572,9 @@ Show tab's gear menu.
   press Escape to release.
 - **Waiting strip:** in Jarvis, on a live tree, a strip above the picture lists what is waiting for
   you and for how long, such as `Claude · session 1 · A-02 · 28s`, with the real name in place of the
-  tag when **Show names** is ticked. Point at one to light its node; click it to go to it on the Live
-  tab. The strip is not part of saved images or clips.
+  tag when **Show names** is ticked. If the dashboard stopped or the computer slept while one waited, it
+  reads `since 20:41` in place of a length. Point at one to light its node; click it to go to it on the
+  Live tab. The strip is not part of saved images or clips.
 - **Replay marks:** failures, agent launches and counted waits are marked on the timeline. The left
   and right arrow keys jump between them.
 - **Gear:** the power setting is behind the gear button.
