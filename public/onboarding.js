@@ -211,22 +211,26 @@ const installLink = tool => el('a', { href: TOOLS[tool].install, target: '_blank
 function art() {
   const box = el('div', { class: 'ob-art', 'aria-hidden': 'true' });
   // a constant, holding no data
-  box.innerHTML = `<svg viewBox="0 0 420 132" fill="none">
+  box.innerHTML = `<svg viewBox="0 0 420 146" fill="none">
     <g class="lines"><path d="M210 30V62H92v34M210 62h118v34M210 62v34M92 96"/></g>
     <g class="flow"><path d="M210 30V62H92v34"/><path d="M210 30V62h118v34"/><path d="M210 30v66"/></g>
-    <circle class="c" cx="210" cy="26" r="13"/><circle class="c" cx="92" cy="104" r="9"/><rect class="x" x="201" y="95" width="18" height="18" rx="5"/><circle class="c" cx="328" cy="104" r="9"/>
-    <circle class="wait" cx="328" cy="104" r="15"/></svg>`;
+    <circle class="c" cx="210" cy="26" r="13"/><circle class="c" cx="92" cy="104" r="9"/><rect class="x" x="201" y="95" width="18" height="18" rx="3"/><circle class="c" cx="328" cy="104" r="9"/>
+    <circle class="wait" cx="328" cy="104" r="15"/>
+    <g class="says"><text x="92" y="139">Claude</text><text x="210" y="139">Codex</text><text x="328" y="139">Needs input</text></g></svg>`;
   return box;
 }
 
 const SCREENS = {
   welcome: () => [
     art(),
-    heading('See your AI agents at work'),
-    el('p', { class: 'ob-lead ob-centre' }, 'Follow sessions on this computer as they happen. Your data stays here.'),
-    el('div', { class: 'ob-actions ob-even' },
-      button('Explore a sample run', exploreSample, { class: 'big' }),
-      button('Connect my tools', () => go('found', 'welcome'), { class: 'big' })),
+    heading('See which AI session needs you'),
+    el('p', { class: 'ob-lead ob-centre' }, 'Follow Claude Code and Codex sessions on this computer. Spot agents waiting for input, even several levels deep.'),
+    el('p', { class: 'ob-small ob-centre' }, 'Your session data stays on this computer.'),
+    el('div', { class: 'ob-even' },
+      el('div', {}, button('Explore a sample run', exploreSample, { class: 'big', 'aria-describedby': 'obSample' }),
+        el('p', { id: 'obSample', class: 'ob-small' }, 'Try it without changing anything.')),
+      el('div', {}, button('Connect my tools', () => go('found', 'welcome'), { class: 'big', 'aria-describedby': 'obConnect' }),
+        el('p', { id: 'obConnect', class: 'ob-small' }, 'Review the settings change before applying it.'))),
   ],
 
   found: () => {
@@ -292,7 +296,7 @@ const SCREENS = {
       el('details', { 'data-key': 'tracked' }, el('summary', { 'data-key': 'tracked-summary' }, 'What\'s tracked'),
         el('ul', {},
           el('li', {}, 'Sessions, their agents, tool calls and token use, from Codex in the terminal, the app and VS Code on this computer.'),
-          el('li', {}, 'A tool call appears when it starts, its result when it finishes. The row says “Last tool” because Codex\'s files do not say what is running at this moment.'),
+          el('li', {}, 'A tool call appears when it starts, its result when it finishes. The row says “Last used” because Codex\'s files do not say what is running at this moment.'),
           el('li', {}, 'Waiting for your permission shows only with approval alerts on.'),
           el('li', {}, 'Cloud tasks are not visible.'))),
       noticeLine(),
@@ -339,6 +343,7 @@ const CSS = `
 #onboarding h2 { margin: 0 0 8px; font-size: 24px; line-height: 1.25; font-weight: 650; text-wrap: balance; outline: none; }
 #onboarding h3 { margin: 0; font-size: 15px; font-weight: 650; }
 #onboarding p { margin: 0 0 12px; overflow-wrap: anywhere; }
+#onboarding .ob-lead.ob-centre { margin-bottom: 8px; }
 #onboarding .ob-lead { margin-bottom: 20px; font-size: 15px; color: var(--muted); max-width: 60ch; text-wrap: pretty; }
 #onboarding .ob-art ~ h2 { text-align: center; }
 #onboarding .ob-centre { max-width: none; text-align: center; }
@@ -351,12 +356,14 @@ const CSS = `
 #onboarding .ob-body button.primary { background: var(--ice); border-color: var(--ice); color: #10131a; font-weight: 600; }
 #onboarding .ob-body button.primary:hover { background: var(--text); border-color: var(--text); }
 #onboarding .ob-body button[aria-disabled] { opacity: .65; cursor: default; }
-#onboarding .ob-even { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 26px; }
-#onboarding .ob-body button.big { padding: 16px; font-size: 15px; font-weight: 600; border-color: #57606d; }
+#onboarding .ob-even { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 24px; text-align: center; }
+#onboarding .ob-even p { margin: 7px 0 0; }
+#onboarding .ob-body button.big { width: 100%; padding: 16px; font-size: 15px; font-weight: 600; border-color: #57606d; }
 #onboarding .ob-body button.big:hover { border-color: var(--text); }
 #onboarding .ob-art { margin: 6px 0 20px; }
 #onboarding .ob-art svg { display: block; width: min(420px, 100%); height: auto; margin: 0 auto; }
 #onboarding .ob-art path { stroke-linejoin: round; }
+#onboarding .ob-art text { fill: var(--muted); font-size: 13.5px; text-anchor: middle; }
 #onboarding .ob-art .lines path { stroke: var(--guide); stroke-width: 1.5; }
 #onboarding .ob-art .flow path { stroke: var(--text); stroke-width: 2; stroke-linecap: round; stroke-dasharray: 10 260; stroke-dashoffset: 10; animation: ob-flow 4.2s linear infinite; }
 #onboarding .ob-art .flow path:nth-child(2) { animation-delay: 1.4s; }
@@ -372,8 +379,6 @@ const CSS = `
 #onboarding .ob-card > button { margin-top: auto; }
 #onboarding .ob-cardhead { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 9px; width: 100%; margin-bottom: 8px; }
 #onboarding .ob-cardhead .ob-state { margin-left: auto; font-size: 12.5px; }
-#onboarding .mark { width: 12px; height: 12px; }
-#onboarding .mark.codex { border-radius: 3px; }
 #onboarding .ob-state { color: var(--muted); }
 #onboarding .ob-state.on, #onboarding .ob-ok { color: var(--text); }
 #onboarding .ob-tick { color: var(--ob-done); font-weight: 700; }

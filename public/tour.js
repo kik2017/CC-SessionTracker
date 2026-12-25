@@ -5,17 +5,34 @@
 
 const page = window.CCDash?.page;
 if (!page) return;
-const $ = sel => document.querySelector(sel);
+const $ = (sel, root = document) => root.querySelector(sel);
 
-// `target` is what the light falls on. `enter` puts the page in the state the step talks about.
+// two sessions of the sample run: Claude's own, and the Codex one it started
+const FROM = 'Plumwick offline mode', TO = 'Look for races in the offline queue';
+const rowNamed = name => [...document.querySelectorAll('#liveTree .row')].find(row => $('.name', row).textContent === name);
+const marked = (app, word) => make('span', { className: 'marked' }, make('span', { className: `mark ${app}` }), word);
+
+// `target` is what the light falls on (`area`: only that part of it; `beside`: where the card goes). `enter` puts the page in the state the step talks about.
 const STEPS = [
   {
-    title: 'Live tree', target: '#liveTree',
-    text: 'Each branch shows who started whom, even across different tools.',
-    enter() { page.setView('live'); page.closeDrawer(); scrollTo(0, 0); },
+    title: 'Follow a session across tools', target: '#liveTree',
+    text: () => ['Copper circles are ', marked('claude', 'Claude'), '. Ice squares are ', marked('codex', 'Codex'), '. Follow the branch from “', FROM, '” to “', TO, '” to see Claude start Codex.'],
+    enter() { page.setView('live'); page.closeDrawer(); $('#expand').click(); scrollTo(0, 0); },
+    // the Name column with its tree lines
+    area(tree) {
+      const name = $('#liveTree .c-name')?.getBoundingClientRect();
+      return { left: tree.left, top: tree.top, bottom: tree.bottom, right: name ? name.right : tree.right };
+    },
+    // to the right of the column, and below the two rows it names
+    beside(box, w, h) {
+      const x = box.right + GAP, rows = [FROM, TO].map(rowNamed).filter(Boolean).map(row => row.getBoundingClientRect().bottom);
+      if (x + w + EDGE > innerWidth) return null;
+      const y = Math.max(box.top + 12, ...rows) + GAP;
+      return { x, y: y + h + EDGE <= innerHeight ? y : Math.max(EDGE, innerHeight - h - EDGE) };
+    },
   },
   {
-    title: 'Needs you', target: '#banner',
+    title: 'Find who needs you', target: '#banner',
     text: 'Yellow means someone is waiting for your input. Select the alert to find them.',
     enter() { page.setView('live'); page.closeDrawer(); scrollTo(0, 0); },
     // the alert is the one part of the page that works during the tour: using it goes on, and so does Next
@@ -23,7 +40,7 @@ const STEPS = [
     leave() { if (page.waiting.length) page.goTo(page.waiting[0]); },
   },
   {
-    title: 'Session details', target: '#drawer',
+    title: 'See what a session is doing', target: '#drawer',
     text: 'Select any session to inspect its activity, model and token usage.',
     enter() {
       page.setView('live');
@@ -32,12 +49,12 @@ const STEPS = [
     },
   },
   {
-    title: 'History', target: '#history',
+    title: 'Review past sessions', target: '#history',
     text: 'Find previous runs and replay how they unfolded.',
     enter() { page.setView('history'); scrollTo(0, 0); },
   },
   {
-    title: 'Show', target: '#show',
+    title: 'Watch the run in Show', target: '#show',
     text: 'Watch a run come alive, change its style or record a clip.',
     enter() { page.setView('show'); scrollTo(0, 0); },
   },
@@ -56,6 +73,8 @@ const CSS = `
 #tourCard { position: fixed; z-index: 42; width: min(360px, calc(100vw - 20px)); padding: 18px 20px 16px; background: var(--panel); border: 1px solid #57606d; border-radius: 11px; box-shadow: 0 16px 50px #000b; font-size: 14px; line-height: 1.5; outline: none; }
 #tourCard h2 { margin: 0 0 4px; font-size: 17px; }
 #tourCard p { margin: 0; }
+#tourCard .marked { white-space: nowrap; }
+#tourCard .mark { margin-right: 5px; vertical-align: -1px; }
 #tourCard .steps { display: flex; align-items: center; gap: 5px; margin-bottom: 10px; color: var(--muted); font-size: 12.5px; }
 #tourCard .steps i { width: 16px; height: 3px; border-radius: 2px; background: var(--line); }
 #tourCard .steps i.on { background: var(--ice); }
@@ -96,7 +115,7 @@ document.head.append(make('style', { textContent: CSS }));
 function lit() {
   const target = $(STEPS[tour.at].target);
   if (!target?.getClientRects().length) return null;
-  const r = target.getBoundingClientRect(), bar = $('#top');
+  const all = target.getBoundingClientRect(), r = STEPS[tour.at].area?.(all) ?? all, bar = $('#top');
   const ceiling = bar.contains(target) ? 0 : bar.getBoundingClientRect().bottom;
   const left = Math.max(PAD, r.left - PAD), right = Math.min(innerWidth - PAD, r.right + PAD);
   const top = Math.max(ceiling + 2, r.top - PAD, PAD), bottom = Math.min(innerHeight - PAD, r.bottom + PAD);
@@ -107,6 +126,8 @@ function lit() {
 function place(box) {
   const w = card.offsetWidth, h = card.offsetHeight;
   if (!box) return { x: (innerWidth - w) / 2, y: (innerHeight - h) / 2 };
+  const own = STEPS[tour.at].beside?.(box, w, h);
+  if (own) return own;
   const x = Math.min(Math.max(EDGE, box.left + 12), innerWidth - w - EDGE);
   const y = Math.min(Math.max(EDGE, box.top + 12), innerHeight - h - EDGE);
   if (box.bottom + GAP + h + EDGE <= innerHeight) return { x, y: box.bottom + GAP };
@@ -156,8 +177,8 @@ function to(at) {
   dots.forEach((dot, i) => { dot.className = i <= at ? 'on' : ''; });
   count.textContent = `${at + 1} of ${STEPS.length}`;
   title.textContent = step.title;
-  text.textContent = step.text;
-  back.disabled = at === 0;
+  text.replaceChildren(...[typeof step.text === 'function' ? step.text() : step.text].flat());
+  back.hidden = at === 0;
   next.textContent = last ? 'Done' : 'Next';
   (step.open?.() ?? next).focus({ preventScroll: true });
 }
@@ -180,7 +201,7 @@ async function start() {
   count.textContent = '';
   page.setView('live');
   reach(false);
-  next.disabled = back.disabled = true;
+  next.disabled = back.hidden = true;
   card.focus();
   follow();
   const until = Date.now() + 5000;
@@ -223,7 +244,7 @@ addEventListener('keydown', e => {
     e.stopImmediatePropagation();
     end(tour.at === STEPS.length - 1);
   } else if (e.key === 'Tab') {
-    const stops = [STEPS[tour.at].open?.(), skip, back, next].filter(b => b && !b.disabled);
+    const stops = [STEPS[tour.at].open?.(), skip, back, next].filter(b => b && !b.disabled && !b.hidden);
     const at = stops.indexOf(document.activeElement);
     e.preventDefault();
     stops[(at + (e.shiftKey ? -1 : 1) + stops.length * 2) % stops.length].focus();
