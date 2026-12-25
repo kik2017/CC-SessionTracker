@@ -8,6 +8,7 @@
 - Each row shows its tool and where it runs; filter by tool, and hide idle rows with `Show idle`.
 - Show tab: a strip of waiting sessions, pinning a node, tokens per tool, a gear menu and replay marks.
 - A small credit line on the page and inside the Show tab's picture.
+- A long-running Codex thread that began up to 30 days ago is found within about a minute of becoming active.
 
 ## 0.1.1 (2026-12-24)
 
