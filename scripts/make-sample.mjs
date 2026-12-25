@@ -11,6 +11,9 @@
 //   the schema review   108 to 128      20 s, 8 of them inside the root's wait: 12 s counted
 //   the schema review   149, still open  90 s at the last event (239)
 //
+// The first two end where the approved command began, not where it finished: its PostToolUse comes 4.2 s and
+// 0.2 s after the yes, and says it ran that long.
+//
 // At the last event: 20 + 12 + 90 = 122 s of waiting in 3 waits, the longest 90 s. The server moves the sample
 // to end 20 s before it builds it, so there the figure is 142 s, the longest 110 s, and both go on rising.
 // All three are Claude's, and there is no downtime.
@@ -302,14 +305,15 @@ hook(155, schema, 'Notification', { notification_type: 'permission_prompt', mess
 
 // Two calls that needed a yes and got it, one asked while the other was still waiting. They are written last, so
 // that the calls above keep their numbers.
-function answered(asked, done, who, input) {
+// Claude Code says nothing at the moment of the yes: the next event comes when the command has run.
+function answered(asked, yes, ran, who, input) {
   const fields = toolFields('Bash', input);
   hook(asked - 0.1, who, 'PreToolUse', fields);
   hook(asked, who, 'PermissionRequest', { tool_name: fields.tool_name, tool_input: fields.tool_input });
-  hook(done, who, 'PostToolUse', { ...fields, duration_ms: 1400, tool_response: {} });
+  hook(yes + ran, who, 'PostToolUse', { ...fields, duration_ms: Math.round(ran * 1000), tool_response: {} });
 }
-answered(96, 116, main, { description: 'Add the storage library', command: 'npm install idb-keyval' });
-answered(108, 128, schema, { description: 'Copy the dev database', command: 'cp dev.db dev-copy.db' });
+answered(96, 116, 4.2, main, { description: 'Add the storage library', command: 'npm install idb-keyval' });
+answered(108, 128, 0.2, schema, { description: 'Copy the dev database', command: 'cp dev.db dev-copy.db' });
 
 const target = path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))), 'sample', 'events.jsonl');
 mkdirSync(path.dirname(target), { recursive: true });

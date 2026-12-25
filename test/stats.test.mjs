@@ -102,6 +102,31 @@ test('a wait carries the two events as a node\'s event list shows them', () => {
   assert.deepEqual([wait.node, wait.app, wait.kind, wait.cut, wait.open], ['s:a', 'claude', 'session', false, false]);
 });
 
+test('the run time of an approved command is not waiting', () => {
+  const w = world();
+  w.server(0, 'ServerStart');
+  // the prompt is open for 20 s, then the command runs for ten minutes
+  w.ask(10, 'a');
+  w.done(630, 'a', { duration_ms: 600_000 });
+  assert.deepEqual(w.today(700).wait, { ms: 20_000, count: 1, longestMs: 20_000, open: false, openSince: null });
+  // while an approved command runs the figure can be ahead; its report sets it back
+  w.ask(700, 'a');
+  assert.deepEqual([w.today(760).wait.ms, w.today(760).wait.open], [80_000, true]);
+  w.done(800, 'a', { duration_ms: 90_000 });
+  assert.equal(w.today(800).wait.ms, 30_000);
+  // a run longer than the whole stay leaves a wait of no length, which is still listed
+  w.ask(900, 'b');
+  w.done(910, 'b', { duration_ms: 60_000 });
+  const list = w.list(1000);
+  const none = waitsOf(list).at(-1);
+  assert.deepEqual([none.node, none.from, none.to, none.ms, none.counted, none.open, none.end.ev], ['s:b', w.at(900), w.at(900), 0, 0, false, 'PostToolUse']);
+  assert.deepEqual([list.wait.ms, list.wait.count, list.wait.longestMs], [30_000, 3, 20_000]);
+  // a closing event that says nothing about a run ends the wait when it came
+  w.ask(1100, 'a');
+  w.done(1125, 'a');
+  assert.deepEqual([w.today(1200).wait.ms, w.today(1200).wait.count], [55_000, 4]);
+});
+
 test('a wait and a downtime are cut to the scope', () => {
   const w = world();
   w.server(-7200, 'ServerStart');
@@ -191,7 +216,7 @@ test('the three scopes, over the made-up 0.3 log', () => {
   const now = fixture.at(-1).ts;
   const s = ms => (ms - T0) / 1000;
   const today = waitList(state, { now, sample: true });
-  assert.deepEqual(today.wait, { ms: 337_000, count: 6, longestMs: 69_000, open: true, openSince: T0 + 2_201_000 });
+  assert.deepEqual(today.wait, { ms: 357_000, count: 7, longestMs: 69_000, open: true, openSince: T0 + 2_801_000 });
   assert.deepEqual(today.down, { ms: 1_520_000, count: 3 });
   assert.deepEqual(periodStats(state, { now, sample: true }).today, { from: T0, to: now, wait: today.wait, down: today.down });
   assert.deepEqual(today.items.map(i => [i.type, i.name ?? i.why, s(i.from), i.to === null ? null : s(i.to), i.counted, i.cut]), [
@@ -203,15 +228,18 @@ test('the three scopes, over the made-up 0.3 log', () => {
     ['down', 'stopped', 700, 900, undefined, undefined],
     ['wait', 'Seed catalogue', 921, 980, 59_000, true],
     ['down', 'asleep', 980, 2000, undefined, undefined],
-    ['wait', 'Seed catalogue', 2201, null, 59_000, false],
+    ['wait', 'Bakery order form', 2150, 2170, 20_000, false], // its command then ran for ten minutes
+    ['wait', 'Seed catalogue', 2801, null, 59_000, false],
   ]);
+  const long = fixture.find(e => e.ev === 'PostToolUse' && e.tool.ms === 600_000);
+  assert.equal(long.ts, T0 + 2_770_000);
   assert.equal(sum(waitsOf(today)), today.wait.ms);
   assert.equal(waitsOf(today)[1].root, 'Seed catalogue');
   assert.deepEqual(waitsOf(today).filter(i => i.cut).map(i => i.end.why), ['stopped', 'asleep']);
 
   // with Codex: its wait from the approval hook at 231 to the command's end at 260 is one more
   const all = waitList(state, { now, sample: true, codexWaits: true });
-  assert.deepEqual([all.wait.ms, all.wait.count], [366_000, 7]);
+  assert.deepEqual([all.wait.ms, all.wait.count], [386_000, 8]);
   assert.deepEqual(waitsOf(all)[3], {
     type: 'wait', node: 's:019a7e57-0000-7000-8000-00000000000c', name: 'Speed up the tile loader', app: 'codex', kind: 'session',
     from: T0 + 231_000, to: T0 + 260_000, ms: 29_000, counted: 29_000, open: false, cut: false,
@@ -267,6 +295,9 @@ test('the sample: 122 s of waiting in 3 waits at its last event, 142 s twenty se
   const state = replay(sample);
   const [first, last] = [sample[0].ts, sample.at(-1).ts];
   assert.equal(last - first, 239_000);
+  // the two answered waits end 4.2 s and 0.2 s before the reports that close them
+  const reports = sample.filter(e => e.ev === 'PostToolUse' && /npm install idb-keyval|cp dev\.db/.test(e.tool?.summary));
+  assert.deepEqual(reports.map(e => [(e.ts - first) / 1000, e.tool.ms]), [[120.2, 4200], [128.2, 200]]);
   const root = 's:5a11ad00-0000-4000-8000-000000000001';
   assert.deepEqual(periodStats(state, { now: last, sample: true }), {
     now: last, sample: true,
