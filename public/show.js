@@ -15,6 +15,8 @@ const MONO = 'ui-monospace, "Cascadia Mono", Consolas, monospace';
 // replay, in seconds: the root alone, then the run up to PLAY, then the held final frame
 const LEAD = 0.8, PLAY = 13, END = 15;
 const ENDED = new Set(['done', 'failed']);
+const APPS = ['claude', 'codex'];
+const appOf = data => (data.app === 'codex' ? 'codex' : 'claude');   // a node that does not say is Claude's
 // Jarvis mode draws the panels in this order, after the stage. 'frame' and 'overlay' cover the whole
 // canvas and belong to the frame file: decoration below the panels, callout and reactions above them.
 const PANELS = ['frame', 'top', 'logMain', 'toolMix', 'roster', 'logSnap', 'fleet', 'depth', 'throughput', 'timeline', 'activity', 'terrain', 'bars3d', 'cube', 'overlay'];
@@ -91,12 +93,13 @@ function govern(now) {
   });
   if (power !== before) renderControls();
   renderPerf();
+  renderAttention();   // the waits get longer
 }
 
-// The host's own figures about drawing the picture, beside the Power control: never on the canvas,
+// The host's own figures about drawing the picture, in the gear menu: never on the canvas,
 // so in no saved image or clip.
 function renderPerf() {
-  if (!ui || !perf.fps) return;
+  if (!ui || !perf.fps || ui.settings.hidden) return;
   ui.perf.textContent = `${perf.ms.toFixed(1)} ms · ${perf.fps} fps · ${perf.power === 'lite' ? 'Lite' : 'Full'}${perf.auto ? ' (auto)' : ''}`;
 }
 
@@ -111,8 +114,9 @@ let ui = null, ctx = null;
 let active = false, raf = 0, lastFrame = 0, time = 0, refresh = 0;
 let styleId = '', instance = null, broken = false, needsReset = false;
 let names = false, portrait = false;
+let splitTokens = false;   // the token counter's second line: tokens per app
 
-let liveNodes = [], hasData = false, liveDirty = false;
+let liveNodes = [], hasData = false, liveDirty = false, nodesAreSample = false;
 let runs = [], runsLoaded = false;
 let choice = '';        // 'live:<root node id>' | 'run:<run id>'
 let picked = false;     // the viewer chose it; until then the host may change it
@@ -130,14 +134,14 @@ const videoType = window.MediaRecorder && HTMLCanvasElement.prototype.captureStr
 
 // info holds what a style must not see: data ids and real names.
 function newTree() {
-  return { root: null, list: [], events: [], info: new Map(), byData: new Map(), tags: new Map(), nextTag: 1, hud: newHud() };
+  return { root: null, list: [], events: [], info: new Map(), byData: new Map(), tags: new Map(), nextTag: 1, hud: newHud(), pinned: null };
 }
 
 // what Jarvis mode remembers about one tree
 function newHud() {
   const zeros = () => new Array(SERIES).fill(0);
   return {
-    log: [], history: [], seq: 0, tools: new Map(), toolList: [], activity: [], axis: null, axisKey: '',
+    log: [], history: [], pinnedLog: null, pinnedKey: '', seq: 0, tools: new Map(), toolList: [], activity: [], axis: null, axisKey: '',
     calls: new Map(), matrix: null, matrixAgents: null,   // tool calls by agent tag
     spawns: null, spawnsFor: null, spawnsAlong: null,
     series: { tokensPerMin: zeros(), eventsPerSec: zeros() }, buckets: zeros(), second: null, added: 0, addedTokens: 0, seen: 0,
@@ -165,12 +169,12 @@ function addNode(data, parent, status, quiet) {
     id: 'n' + ++seq,            // never the data id: that one contains the session id
     parent, children: [], depth: parent ? parent.depth + 1 : 0,
     index: parent ? tree.info.get(parent).next++ : 0,
-    kind: data.kind, status, tool: null, model: shortModel(data.model), label: '', color: '',
+    kind: data.kind, app: appOf(data), status, tool: null, model: shortModel(data.model), label: '', color: '', lit: 0, dim: 0, hot: 0, rim: 0,
     tokens: data.tokens?.total ?? 0, born: time, ended: ENDED.has(status) ? time : null, s: {},
   };
   tree.info.set(sn, {
     dataId: data.id, appId: data.appId, name: data.name, next: 0, toolKey: '',
-    startedAt: data.startedAt, endedAt: data.endedAt, run: data.run, agent: null, toolUntil: 0,
+    startedAt: data.startedAt, endedAt: data.endedAt, lastAt: data.startedAt, run: data.run, agent: null, toolUntil: 0,
   });
   sn.label = labelOf(sn);
   tree.byData.set(data.id, sn);
@@ -181,6 +185,7 @@ function addNode(data, parent, status, quiet) {
 
 function dropNode(sn) {
   for (const child of [...sn.children]) dropNode(child);
+  if (tree.pinned === sn) tree.pinned = null;
   if (sn.parent) sn.parent.children.splice(sn.parent.children.indexOf(sn), 1); else tree.root = null;
   const info = tree.info.get(sn);
   if (info.agent) tree.tags.set(info.dataId, info.agent.tag);   // it keeps its tag if it comes back
@@ -243,7 +248,9 @@ function syncLive() {
     info.appId = d.appId;
     info.startedAt = d.startedAt;
     info.endedAt = d.endedAt;
+    info.lastAt = d.lastEventAt || d.startedAt;
     info.run = d.run;
+    sn.app = appOf(d);
     sn.kind = d.kind;
     sn.model = shortModel(d.model);
     sn.label = labelOf(sn);
@@ -389,6 +396,9 @@ function timeline(times) {
   };
 }
 
+const MARKED = { failed: true, waiting: true };
+const BEFORE = 0.35;   // a jump lands this long before the moment, so that it is seen to happen
+
 // data: root first. Replayed: each node's recorded start and end, and the tool calls and token rises
 // the log holds for these runs.
 function startReplay(data, from, to, history = []) {
@@ -408,6 +418,8 @@ function startReplay(data, from, to, history = []) {
     if (d !== root) step('spawn', 0, within(d.startedAt), order, d);
     // no end recorded: the run's final status, at the end
     if (ends(d)) step('end', 2, within(d.endedAt), order, d);
+    // still waiting when the run was read: it has been since then
+    else if (d.status === 'waiting' && d.waitingSince >= t0 && d.waitingSince <= t1) step('end', 2, d.waitingSince, order, d);
     else step('end', 2, t1, order, d, { at: PLAY });
   });
   const gained = new Map();
@@ -427,13 +439,19 @@ function startReplay(data, from, to, history = []) {
     if (s.at - burst < 0.2) s.at = burst; else burst = s.at;
   }
   steps.sort(inOrder);
+  // the moments worth jumping to: agents launched, a wait that is still open, a failure
+  const marks = [];
+  for (const s of steps) {
+    const type = s.kind === 'spawn' ? 'launch' : s.kind === 'end' && s.at < PLAY && s.d.status in MARKED ? s.d.status : '';
+    if (type && !marks.some(m => m.type === type && s.at - m.at < 0.05)) marks.push({ type, at: s.at, t: (s.at - LEAD) / (PLAY - LEAD) });
+  }
 
   // a node starts with what the log does not account for, and rises to its final figure
   const start = new Map(data.map(d => [d.id, Math.max(0, (d.tokens?.total ?? 0) - (gained.get(d.id) ?? 0))]));
   tree = newTree();
   needsReset = true;
   mode = 'replay';
-  replay = { data, byId, root, t0, t1, line, history, start, steps, next: 0, t: 0, series: spanSeries(steps, line, t0, t1, root), shown: null };
+  replay = { data, byId, root, t0, t1, line, history, start, steps, marks, next: 0, t: 0, series: spanSeries(steps, line, t0, t1, root), shown: null };
   addNode(root, null, 'working', true).tokens = start.get(root.id);
   relist();
   renderControls();
@@ -479,6 +497,8 @@ function stepReplay(dt) {
   while (replay.next < replay.steps.length && replay.steps[replay.next].at <= replay.t + 1e-6) {
     const step = replay.steps[replay.next++];
     const sn = ensure(step.d);
+    // a final status with no recorded moment of its own is nothing the node did
+    if (step.kind !== 'end' || step.at < PLAY) tree.info.get(sn).lastAt = step.ts;
     if (step.kind === 'end') {
       const before = tree.events.length;
       setStatus(sn, step.d.status);
@@ -496,6 +516,67 @@ function stepReplay(dt) {
   }
   if (changed) relist();
   for (const sn of tree.list) if (sn.tool && tree.info.get(sn).toolUntil < replay.t) sn.tool = null;
+}
+
+// Puts the replay at `t` as if it had played to there: nothing on the way is animated.
+function seek(t) {
+  const held = tree.pinned && tree.info.get(tree.pinned).dataId;
+  if (t < replay.t) startReplay(replay.data, replay.t0, replay.t1, replay.history);
+  stepReplay(Math.max(0, t - replay.t));
+  agentList();
+  addRecords(tree.events, Math.round(replay.line.toReal(replay.t)));
+  tree.events = [];
+  Object.assign(tree.hud, { moments: newHud().moments, bursts: [], pin: null });
+  tree.pinned = tree.byData.get(held) ?? null;
+}
+
+// to the next moment on the replay's timeline, or the one before; just after one, back means the one before it
+function jump(forward) {
+  if (!replay || recorder || wantRecord) return;
+  const from = replay.t + BEFORE + 0.02;
+  const mark = forward ? replay.marks.find(m => m.at > from) : replay.marks.findLast(m => m.at < replay.t - 0.5);
+  if (mark) seek(Math.max(0, mark.at - BEFORE));
+  else if (!forward) seek(0);
+}
+
+/* ---------- a pinned node ---------- */
+
+// Holds the picture on one node, by its scene node; the same one again, or null, lets go.
+function pin(sn) {
+  tree.pinned = sn && sn !== tree.pinned ? sn : null;
+}
+
+// Each node's part in it, eased: `lit` for the pinned one and the line back to the core, `dim` for the rest.
+function easePin(dt) {
+  const line = new Set(), over = hovered && tree.byData.get(hovered), bright = new Set();
+  for (let sn = tree.pinned; sn; sn = sn.parent) line.add(sn);
+  for (let sn = over; sn; sn = sn.parent) bright.add(sn);   // pointed at in the waiting strip: lit, the rest stays as it is
+  const k = motion.matches ? 1 : 1 - Math.exp(-dt / 0.12);
+  const towards = (v, to) => (Math.abs(to - v) < 0.01 ? to : v + (to - v) * k);
+  for (const sn of tree.list) {
+    const lit = line.has(sn) || bright.has(sn);
+    sn.lit = towards(sn.lit, lit ? 1 : 0);
+    sn.dim = towards(sn.dim, line.size && !lit ? 1 : 0);
+    sn.hot = towards(sn.hot, sn === tree.pinned || sn === over ? 1 : 0);
+  }
+}
+
+// The node drawn at (x, y) on the canvas, or null. `placedAt` says how the style's coordinates lie on it.
+let placedAt = null, spoken = '';
+function nodeAt(x, y) {
+  if (!placedAt) return null;
+  const { view, core, zoom, reach } = placedAt;
+  if (x < view.x || y < view.y || x > view.x + view.w || y > view.y + view.h) return null;
+  let best = null, nearest = Infinity;
+  for (const sn of tree.list) {
+    if (!sn.at) continue;
+    const away = Math.hypot(view.x + core.x + (sn.at.x - core.x) * zoom - x, view.y + core.y + (sn.at.y - core.y) * zoom - y);
+    // the core is drawn large, and gives way to any node beside it
+    if (away > (sn.parent ? reach : reach * 2)) continue;
+    const score = sn.parent ? away : away + reach;
+    if (score < nearest) { nearest = score; best = sn; }
+  }
+  return best;
 }
 
 /* ---------- which tree ---------- */
@@ -585,20 +666,46 @@ function goLive() {
   select(choice);
 }
 
-async function getJSON(url) {
-  const reply = await fetch(url, { cache: 'no-store' });
+// The page says where the data comes from: the real log, or the sample run.
+const sampleOn = () => !!window.CCDash?.sample;
+const api = path => window.CCDash?.api?.(path) ?? path;
+
+async function getJSON(path) {
+  const reply = await fetch(api(path), { cache: 'no-store' });
   if (!reply.ok) throw new Error(reply.status);
   return reply.json();
 }
 
 async function loadRuns() {
+  const sample = sampleOn();
   try {
-    runs = await getJSON('/api/runs');
+    const list = await getJSON('/api/runs');
+    if (sample !== sampleOn()) return;   // asked before the page changed over
+    runs = list;
     runsLoaded = true;
     settleChoice(false);
   } catch (err) {
     console.error('Show: could not load the runs', err);
   }
+}
+
+// The page went over to the sample run, or back: nothing of the other one stays on screen.
+function changeSource() {
+  stopRecording();
+  rootNumber.clear();   // the other source counts its sessions from one
+  runs = [];
+  runsLoaded = false;
+  if (nodesAreSample !== sampleOn()) { liveNodes = []; hasData = false; }   // the page may have sent the new ones already
+  choice = '';
+  picked = false;
+  mode = 'live';
+  tree = newTree();
+  replay = null;
+  needsReset = true;
+  settleChoice(true);
+  renderControls();
+  renderAttention();
+  if (active) loadRuns();
 }
 
 /* ---------- Jarvis: layout and data (SCHEMA.md section 5) ---------- */
@@ -674,8 +781,8 @@ function agentList() {
       : tree.tags.get(info.dataId) ?? 'A-' + String(tree.nextTag++).padStart(2, '0');
     sn.color = T.agentColor(tag);
     info.agent = {
-      tag, color: sn.color, name: '', kind: sn.kind, status: sn.status, depth: sn.depth, model: sn.model, tool: sn.tool,
-      tokens: sn.tokens, elapsed: 0, changedAt: sn.born, node: sn, at: null,
+      tag, color: sn.color, name: '', app: sn.app, kind: sn.kind, status: sn.status, depth: sn.depth, model: sn.model, tool: sn.tool,
+      tokens: sn.tokens, elapsed: 0, quiet: null, changedAt: sn.born, node: sn, at: null,
     };
   }
   const number = a => (a.tag === 'CORE' ? 0 : Number(a.tag.slice(2)));
@@ -690,6 +797,7 @@ function updateAgents(now, stage, core, zoom) {
     const sn = a.node, info = tree.info.get(sn);
     if (a.status !== sn.status || a.tool !== sn.tool || a.tokens !== sn.tokens) a.changedAt = time;
     a.name = sn.label;
+    a.app = sn.app;
     a.kind = sn.kind;
     a.status = sn.status;
     a.depth = sn.depth;
@@ -698,8 +806,11 @@ function updateAgents(now, stage, core, zoom) {
     a.tokens = sn.tokens;
     const end = ENDED.has(sn.status) && info.endedAt ? Math.min(now, info.endedAt) : now;
     a.elapsed = Math.max(0, (end - info.startedAt) / 1000) || 0;
+    // seconds since anything was heard of it; one that has ended, or only groups others, is not silent
+    a.quiet = ENDED.has(sn.status) || sn.kind === 'workflow' ? null : Math.max(0, (now - info.lastAt) / 1000) || 0;
     const at = sn.at;
     a.at = null;
+    a.rim = (sn.rim || 8) * zoom;   // how far it reaches from there, on the canvas
     if (!stage || !at || !Number.isFinite(at.x) || !Number.isFinite(at.y)) continue;
     const x = core.x + (at.x - core.x) * zoom, y = core.y + (at.y - core.y) * zoom;
     // magnified out of the stage: not on screen
@@ -793,9 +904,25 @@ function sampleSeries(added) {
   h.seen = wall;
 }
 
-// waiting beats a fresh failure, which beats the four-second tour of the working agents
+// The records about one agent: its own, and its launch, which is written under its parent. The same array
+// until a record is added, as the whole log is.
+function pinnedLog(tag) {
+  const h = tree.hud, key = `${tag} ${h.history.length} ${h.seq}`;
+  if (h.pinnedKey !== key) {
+    h.pinnedKey = key;
+    h.pinnedLog = h.history.filter(r => (r.type === 'SPAWN' ? r.text === tag || r.tag === tag : r.tag === tag)).slice(-LOG_MAX);
+  }
+  return h.pinnedLog;
+}
+
+// the pinned node, else waiting, which beats a fresh failure, which beats the four-second tour of the working agents
 function pickFocus(agents) {
   const h = tree.hud;
+  if (tree.pinned) {
+    const held = tree.info.get(tree.pinned).agent;
+    if (h.focus !== held) { h.focus = held; h.focusSince = time; }
+    return held;
+  }
   const here = a => a && agents.includes(a);
   const waiting = agents.filter(a => a.status === 'waiting');
   let next = null;
@@ -893,6 +1020,17 @@ function replaySeries(progress) {
 // run seconds per replay second
 const replayRate = () => (replay ? (replay.t1 - replay.t0) / ((PLAY - LEAD) * 1000) : null);
 
+// Tokens by app, for the counter's second line: each node's own figure once, never a sum of what is under it.
+// nodes of each tool, workflows among them; null while a run has only one
+function appCounts(list) {
+  const counts = APPS.map(app => ({ app, nodes: list.filter(n => n.app === app).length }));
+  return counts.every(c => c.nodes) ? counts : null;
+}
+function appTotals(list) {
+  return APPS.map(app => ({ app, tokens: list.reduce((sum, n) => (n.app === app && n.kind !== 'workflow' ? sum + n.tokens : sum), 0) }))
+    .filter(({ app }) => list.some(n => n.app === app && n.kind !== 'workflow'));
+}
+
 // Called every frame in both HUD modes, so the log and the series are complete after a switch.
 function buildHud(events, dt, u, rects, safe, zoom, power) {
   const h = tree.hud;
@@ -921,14 +1059,18 @@ function buildHud(events, dt, u, rects, safe, zoom, power) {
   const until = root && ENDED.has(tree.root.status) && root.endedAt ? Math.min(now, root.endedAt) : now;
   const since = replay ? replay.t0 : root?.startedAt;
   const shown = spawnSpan(now);
+  const pinned = tree.pinned && tree.info.get(tree.pinned).agent;
+  if (splitTokens) totals.apps = appTotals(agents);
   return {
     time, dt, u, frame: portrait ? 'portrait' : 'wide', mode, finale: finale(), reducedMotion: motion.matches,
     palette: PALETTE, rects, zoom, power, perf,
     stageCentre: { x: stage.x + core.x, y: stage.y + core.y },
     now, uptime: root ? Math.max(0, ((replay ? now : until) - since) / 1000) || 0 : 0,
     rate: replayRate(),
-    agents,
-    log: h.log,
+    agents, pinned, style: styleId, credit: creditBox(rects.stage, u, portrait),
+    apps: appCounts(agents),
+    log: pinned ? pinnedLog(pinned.tag) : h.log,
+    marks: replay?.marks ?? [],
     focus: pickFocus(agents),
     totals,
     series: replay ? replaySeries(shown.progress) : h.series,
@@ -978,6 +1120,7 @@ function drawPanels(hud, w, h, now, power) {
   const whole = { x: 0, y: 0, w, h };
   const frameDt = hud.dt;
   for (const name of PANELS) {
+    if (name !== 'frame') T.release(ctx);   // the nodes, over the targeting display's lines
     const panel = panels.get(name);
     const rect = name === 'frame' || name === 'overlay' ? whole : hud.rects[name];
     if (!panel || !rect) { layers.delete(name); continue; }
@@ -1062,20 +1205,27 @@ function line(pieces, x, y, maxWidth) {
     ctx.font = `${p.weight || 400} ${p.size * k}px ${p.family || SANS}`;
     ctx.letterSpacing = `${(p.space || 0) * p.size * k}px`;
   };
-  const measure = k => pieces.reduce((sum, p) => { set(p, k); return sum + ctx.measureText(p.text).width + (p.gap || 0) * p.size * k; }, 0);
+  // a piece is text, or an app's mark
+  const wide = (p, k) => (p.mark ? p.size * 0.7 * k : ctx.measureText(p.text).width);
+  const measure = k => pieces.reduce((sum, p) => { set(p, k); return sum + wide(p, k) + (p.gap || 0) * p.size * k; }, 0);
   let k = 1, width = measure(1);
   if (width > maxWidth) { k = maxWidth / width; width = measure(k); }
   let at = x - width / 2;
   for (const p of pieces) {
     set(p, k);
     at += (p.gap || 0) * p.size * k;
-    ctx.fillStyle = p.color;
     ctx.globalAlpha = p.alpha ?? 1;
-    ctx.fillText(p.text, at, y);
-    at += ctx.measureText(p.text).width;
+    p.x = at;
+    if (p.mark) T.mark(ctx, p.mark, at + p.size * 0.35 * k, y - p.size * 0.33 * k, p.size * 0.7 * k);
+    else {
+      ctx.fillStyle = p.color;
+      ctx.fillText(p.text, at, y);
+    }
+    at += wide(p, k);
   }
   ctx.globalAlpha = 1;
   ctx.letterSpacing = '0px';
+  return at;   // where the line ends; each piece's `x` says where it began
 }
 
 function drawHud(w, h, safe, totals) {
@@ -1112,11 +1262,19 @@ function drawHud(w, h, safe, totals) {
 
   const number = (text, color, gap) => ({ text, size: big, weight: 600, color, gap });
   const word = text => ({ text, size: big * 0.41, weight: 600, space: .08, gap: .36, color: PALETTE.text, alpha: .68 });
-  line([
+  const counter = number(totals.tokens ? compact(totals.tokens) : '—', T.copper, .55);
+  const end = line([
     number(String(totals.agents), T.text, 0), word(totals.agents === 1 ? 'AGENT' : 'AGENTS'),
     number(String(totals.working), totals.working ? T.status.working : T.text3, .55), word('WORKING'),
-    number(totals.tokens ? compact(totals.tokens) : '—', T.copper, .55), word('TOKENS'),
+    counter, word('TOKENS'),
   ], cx, safe.y + safe.h * 0.1, width);
+  tokensAt = { x: counter.x, y: safe.y + safe.h * 0.1 - big * 0.85, w: end - counter.x, h: big };
+  if (splitTokens) {
+    const figure = (text, color, gap) => ({ text, size: foot, family: MONO, color, gap });
+    line(appTotals(tree.list).flatMap(({ app, tokens }, i) => [
+      { mark: app, size: foot, gap: i ? 1.6 : 0 }, figure(app.toUpperCase(), T.text2, .5), figure(tokens ? compact(tokens) : '—', T.copper, .6),
+    ]), cx, safe.y + safe.h * 0.123, width);
+  }
 
   let elapsed;
   if (replay) elapsed = replay.line.toReal(replay.t) - replay.t0;
@@ -1125,6 +1283,15 @@ function drawHud(w, h, safe, totals) {
     elapsed = data ? (data.endedAt || Date.now()) - data.startedAt : 0;
   }
   const part = (text, color, gap = 0, alpha = 1) => ({ text, size: foot, family: MONO, space: .02, color, gap, alpha });
+  if (tree.pinned) {   // held on one node: its own figures instead of the run's
+    const { agent } = tree.info.get(tree.pinned);
+    line([
+      { mark: agent.app, size: foot }, part(agent.tag, T.text, .5), part(agent.model, T.text2, 1),
+      part(agent.status, T.status[agent.status], 1), part(agent.tokens ? compact(agent.tokens) + ' tokens' : '— tokens', T.copper, 1),
+      part(duration(agent.elapsed * 1000), T.silver, 1),
+    ], cx, safe.y + safe.h * 0.952, width);
+    return;
+  }
   const bottom = [part(duration(elapsed) + ' elapsed', T.silver, 0, .9)];
   const also = (count, what, color) => {
     if (count) bottom.push(part('·', PALETTE.text, 1.1, .5), part(`${count} ${what}`, color, 1.1));
@@ -1132,6 +1299,31 @@ function drawHud(w, h, safe, totals) {
   also(totals.waiting, 'waiting', PALETTE.waiting);
   also(totals.failed, 'failed', PALETTE.failed);
   line(bottom, cx, safe.y + safe.h * 0.952, width);
+}
+
+// Who made this: part of the picture, so it is in saved images, clips and full screen too. It says nothing about
+// the session. It keeps to the outer strip of the style's canvas, where no style puts a node: along the foot,
+// or, where the gauges stand there, along the top of the stage, ending before the globe's edge.
+const CREDIT = ['CC-SESSIONTRACKER', '© 2026 @WAITINGONTHECAT'], MONO_WIDTH = 0.6;
+function creditBox(stage, u, high, alone = false) {   // alone: Clean, with nothing else along the foot
+  const chars = CREDIT.join(' · ').length * MONO_WIDTH, room = stage.w * (alone ? 0.85 : 0.35);
+  // one line if that ends short of the middle, where the display's lower and upper marks are, else two
+  let px = high ? Math.min(12 * u, room / chars) : Math.max(11, 13 * u), rows = 1;
+  if (high ? px < 9.5 : px * chars > room * 1.04) {
+    rows = 2;
+    px = high ? Math.min(10, room * 0.94 / (CREDIT[1].length * MONO_WIDTH)) : 11;
+  }
+  const h = px * (1 + (rows - 1) * 1.2), left = Math.max(10, 10 * u), low = Math.max(8, 10 * u);
+  return { x: stage.x + left, y: high ? stage.y + 7 * u : stage.y + stage.h - low - h, w: (rows > 1 ? CREDIT[1].length * MONO_WIDTH : chars) * px, h, px, rows };
+}
+function credit({ x, y, px, rows }) {
+  ctx.save();
+  ctx.font = `500 ${px}px ${MONO}`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = T.text2;
+  (rows > 1 ? CREDIT : [CREDIT.join(' · ')]).forEach((text, i) => ctx.fillText(text, x, y + px * (0.86 + i * 1.2)));
+  ctx.restore();
 }
 
 /* ---------- drawing ---------- */
@@ -1220,6 +1412,13 @@ function message(w, h, text) {
 }
 
 // The style draws into `view`: the whole canvas, or the stage, which to the style is a canvas of its own.
+// The least radius of a node's core, in the style's own units: 15px across on a stage 450px on its short side,
+// and in proportion from there. A crowd has to do with less.
+function leastCore(view, zoom) {
+  const across = Math.min(view.w, view.h) * (zoom > 1 ? 1 / 30 : 1 / 40);
+  return across / 2 / zoom * Math.max(0.6, Math.min(1, Math.sqrt(24 / (tree.list.length || 1))));
+}
+
 function drawStyle(view, safe, dt, events, totals, zoom, power) {
   const style = styles.find(s => s.id === styleId);
   const inView = () => {
@@ -1245,8 +1444,9 @@ function drawStyle(view, safe, dt, events, totals, zoom, power) {
       else if (needsReset) instance.reset?.();
       needsReset = false;
       instance.frame(ctx, {
-        w: view.w, h: view.h, safe, zoom, time, dt, reducedMotion: motion.matches, mode, finale: finale(), root: tree.root, nodes: tree.list,
-        events, totals, palette: PALETTE, power,
+        w: view.w, h: view.h, safe, zoom, time, dt, reducedMotion: motion.matches, mode, finale: finale(), root: tree.root, nodes: tree.list, pinned: tree.pinned,
+        events, totals, palette: PALETTE, power, least: leastCore(view, zoom),
+        headroom: zoom > 1 && portrait && creditBox(view, unit(view.w, view.h), true).rows > 1 ? 8 / zoom : 0,   // the credit's second line
       });
     } catch (err) {
       broken = true;
@@ -1286,16 +1486,42 @@ function draw(dt, now) {
   agentList();   // tags, and so identity colours, before the style draws
   clean(w, h);
   const core = coreOf(safe);
+  easePin(dt);
+  const says = PICTURE + (tree.pinned ? `, held on ${tree.info.get(tree.pinned).agent.tag}` : '');
+  if (says !== spoken) ui.canvas.setAttribute('aria-label', spoken = says);
   backdrop(w, h, view.x + core.x, view.y + core.y);
+  T.hold();
   drawStyle(view, safe, dt, events, totals, zoom, power);
+  placedAt = { view, core, zoom, reach: Math.max(18, safe.h * 0.03 * zoom) };
   const hud = buildHud(events, dt, u, rects, safe, zoom, power);
-  if (!hud) { layers.clear(); return drawHud(w, h, safe, totals); }
+  if (!hud) {
+    T.release(ctx);
+    layers.clear();
+    tokensAt = null;
+    drawHud(w, h, safe, totals);
+    credit(creditBox(view, u, false, true));
+    return placeCounter();
+  }
   if (!tree.root) {
     ctx.save();
     message(2 * (view.x + view.w / 2), 2 * (view.y + view.h / 2), !choice && hasData && runsLoaded ? 'NO SESSIONS YET' : 'LOADING');
     ctx.restore();
   }
   drawPanels(hud, w, h, now, power);
+  credit(hud.credit);
+  tokensAt = tree.root ? panels.get('top')?.tokensAt ?? null : null;
+  placeCounter();
+}
+
+// The token counter is painted; an invisible button over it makes it one for the pointer and the keyboard.
+let tokensAt = null, counterKey = '';
+function placeCounter() {
+  const r = tokensAt, el = ui.counter;
+  const key = r ? `${placed} ${Math.round(r.x)} ${Math.round(r.y)} ${Math.round(r.w)} ${Math.round(r.h)}` : '';
+  if (key === counterKey) return;
+  counterKey = key;
+  el.hidden = !r;
+  if (r) Object.assign(el.style, { left: ui.canvas.offsetLeft + r.x - 6 + 'px', top: ui.canvas.offsetTop + r.y - 2 + 'px', width: r.w + 12 + 'px', height: r.h + 4 + 'px' });
 }
 
 function loop(now) {
@@ -1368,6 +1594,7 @@ function record() {
   };
   recorder.start(1000);
   renderControls();
+  renderAttention();
 }
 
 function stopRecording() {
@@ -1376,13 +1603,74 @@ function stopRecording() {
   recorder = null;
   if (current.state !== 'inactive') current.stop();
   renderControls();
+  renderAttention();
+}
+
+/* ---------- who is waiting for the viewer ---------- */
+
+// What this tab calls a live node: its name if the viewer asked for names, else its session's number in the
+// picker with its tag in the roster. In a tree that is not on screen, the tag it would get there.
+const numberOf = id => {
+  if (!rootNumber.has(id)) rootNumber.set(id, rootNumber.size + 1);
+  return rootNumber.get(id);
+};
+function calledAs(n, roots) {
+  if (names) return n.name || 'unnamed';
+  let root = roots.find(r => r.id === n.id), list = null;
+  for (let i = 0; !root && i < roots.length; i++) {
+    list = subtree(roots[i].id, liveNodes);
+    if (list.includes(n)) root = roots[i];
+  }
+  const session = 'session ' + numberOf(root.id);
+  if (root === n) return session;
+  const sn = tree.byData.get(n.id);
+  const tag = tree.info.get(sn)?.agent?.tag
+    ?? 'A-' + String(list.filter(d => d !== root).sort((a, b) => a.startedAt - b.startedAt).indexOf(n) + 1).padStart(2, '0');
+  return `${session} · ${tag}`;
+}
+
+// The strip between the toolbar and the picture. It is part of the page and never of the picture: not on the
+// canvas, so in no saved image or clip; not in full screen, where only the picture is shown; and away altogether
+// in Clean, in a replay and while recording. Like the rest of the tab it shows names only when asked to.
+let attentionKey = '', hovered = null;   // the node whose tag the pointer or the keyboard is on
+function renderAttention() {
+  if (!ui) return;
+  const shown = mode === 'live' && hudMode === 'jarvis' && !recorder && !wantRecord;
+  const waiting = shown ? liveNodes.filter(n => n.status === 'waiting') : [];
+  const from = n => n.waitingSince ?? n.lastEventAt;
+  waiting.sort((a, b) => from(a) - from(b));
+  const roots = waiting.length ? liveRoots().map(r => r.node) : [];
+  const called = waiting.map(n => calledAs(n, roots));
+  const key = JSON.stringify(waiting.map((n, i) => [n.id, called[i], n.app]));
+  if (key !== attentionKey) {   // otherwise the buttons stay, and with them the keyboard's place
+    attentionKey = key;
+    hovered = null;
+    ui.waits = waiting.map((n, i) => {
+      const app = appOf(n), age = element('span', { className: 'age' });
+      const go = button('', () => window.CCDash?.focusNode?.(n.id));
+      const tool = app === 'codex' ? 'Codex' : 'Claude', dot = () => element('span', { className: 'dot', textContent: '·' });
+      go.title = `${tool} · ${called[i]}: find this session`;
+      go.append(element('i', { className: 'app ' + app }), tool, dot(), element('span', { className: 'who', textContent: called[i] }), dot(), age);
+      go.onpointerenter = go.onfocus = () => { hovered = n.id; };
+      go.onpointerleave = go.onblur = () => { if (hovered === n.id) hovered = null; };
+      return { go, age };
+    });
+    ui.attention.replaceChildren(element('strong', { textContent: waiting.length === 1 ? 'Waiting for you' : `${waiting.length} waiting for you` }), ...ui.waits.map(w => w.go));
+    ui.attention.hidden = !waiting.length;
+  }
+  waiting.forEach((n, i) => {
+    const text = duration(Date.now() - from(n));
+    if (ui.waits[i].age.textContent !== text) ui.waits[i].age.textContent = text;
+  });
 }
 
 /* ---------- controls ---------- */
 
+const PICTURE = 'Picture of the session tree';
+
 const CSS = `
 #show { display: flex; flex-direction: column; height: calc(100vh - var(--top, 48px)); min-height: 360px; }
-.showbar { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--line); }
+.showbar { position: relative; z-index: 2; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--line); }
 .showbar .group { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; }
 .showbar .group + .group { border-left: 1px solid var(--line); padding-left: 10px; }
 .showbar select { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 3px 6px; max-width: 230px; min-width: 0; }
@@ -1391,12 +1679,25 @@ const CSS = `
 .showbar .seg button { border-radius: 0; margin-left: -1px; }
 .showbar .seg button:first-of-type { border-radius: 5px 0 0 5px; margin-left: 0; }
 .showbar .seglabel { color: var(--muted); }
-.showbar .perf { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; min-width: 15.5em; }
+.showbar .perf { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; min-width: 15.5em; }
 .showbar .seg button:last-of-type { border-radius: 0 5px 5px 0; }
 .showbar button[aria-pressed="true"] { background: var(--text); color: var(--bg); border-color: var(--text); font-weight: 600; }
 .showbar button.primary { background: ${T.ice}; border-color: ${T.ice}; color: ${T.bg}; font-weight: 600; }
 .showbar button.primary:hover { background: ${T.iceHot}; }
 .showbar button.primary.recording { background: ${T.status.failed}; border-color: ${T.status.failed}; }
+.showgear { position: relative; }
+.showgear > button { padding: 3px 7px; }
+.showgear svg { display: block; width: 16px; height: 16px; }
+.showgear > div { position: absolute; top: calc(100% + 6px); right: 0; display: grid; gap: 8px; padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px #0009; white-space: nowrap; }
+.showwaits { display: flex; align-items: center; gap: 8px; padding: 5px 12px; overflow-x: auto; white-space: nowrap; background: ${T.rowWaiting}; border-bottom: 1px solid var(--line); }
+.showwaits strong { color: ${T.status.waiting}; }
+.showwaits button { flex: none; display: flex; align-items: center; gap: 7px; background: ${T.panel}; border-color: ${T.alpha(T.status.waiting, 0.45)}; }
+.showwaits .who { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.showwaits .age { color: ${T.status.waiting}; font-variant-numeric: tabular-nums; min-width: 3.2ch; }
+.showwaits .dot { color: var(--muted); margin: 0 -2px; }
+.showwaits .app { width: 11px; height: 11px; border-radius: 50%; background: ${T.app.claude}; }
+.showwaits .app.codex { border-radius: 2px; background: ${T.app.codex}; }
+.showcounter, .showcounter:hover:not(:disabled) { position: absolute; padding: 0; border: 0; background: none; }
 .showstage { position: relative; flex: 1; min-height: 0; overflow: hidden; background: ${PALETTE.bg}; }
 .showstage canvas { position: absolute; display: block; }
 `;
@@ -1406,13 +1707,27 @@ function element(tag, props, ...children) {
   el.append(...children);
   return el;
 }
+const GEAR = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><circle cx="8" cy="8" r="4.4" stroke-width="1.6"/><circle cx="8" cy="8" r="6.4" stroke-width="2.2" stroke-dasharray="2.5 2.527"/></svg>';
 const button = (text, onclick) => element('button', { type: 'button', textContent: text, onclick });
 
 function mount(container) {
   if (ui) return;
   const canvas = element('canvas', {});
   canvas.setAttribute('role', 'img');
-  canvas.setAttribute('aria-label', 'Picture of the session tree');
+  canvas.setAttribute('aria-label', PICTURE);
+  canvas.tabIndex = 0;
+  canvas.onclick = e => { const sn = nodeAt(e.offsetX, e.offsetY); if (sn) pin(sn); };
+  canvas.onpointermove = e => {
+    const cursor = nodeAt(e.offsetX, e.offsetY) ? 'pointer' : '';
+    if (canvas.style.cursor !== cursor) canvas.style.cursor = cursor;
+  };
+  const counter = button('', () => {
+    splitTokens = !splitTokens;
+    counter.setAttribute('aria-expanded', splitTokens);
+  });
+  Object.assign(counter, { className: 'showcounter', title: 'Tokens by app', hidden: true });
+  counter.setAttribute('aria-label', 'Tokens by app');
+  counter.setAttribute('aria-expanded', false);
   const style = element('select', { title: 'Style', onchange: e => setStyle(e.target.value) });
   style.setAttribute('aria-label', 'Style');
   const pick = element('select', { title: 'Which tree', onchange: e => { picked = true; select(e.target.value); }, onblur: () => renderPicker() });
@@ -1430,12 +1745,16 @@ function mount(container) {
     if (recorder) return stopRecording();
     if (mode === 'replay') playReplay();   // the clip holds the whole replay
     wantRecord = true;
+    renderAttention();   // gone before the first frame, so the picture keeps its size throughout
   });
   clipButton.className = 'primary';
   clipButton.hidden = !videoType;
   const full = button('Full screen', () => ui.stage.requestFullscreen().catch(err => console.error('Show: full screen refused', err)));
   full.hidden = !document.fullscreenEnabled;
-  const stage = element('div', { className: 'showstage' }, canvas);
+  const stage = element('div', { className: 'showstage' }, canvas, counter);
+  const attention = element('div', { className: 'showwaits', hidden: true });
+  attention.setAttribute('role', 'group');
+  attention.setAttribute('aria-label', 'Sessions waiting for you');
   const perfText = element('span', { className: 'perf', title: 'Drawing time a frame, frames in the last second, and the power in use' });
   const group = (name, ...children) => {
     const el = element('div', { className: 'group' }, ...children);
@@ -1444,18 +1763,64 @@ function mount(container) {
     return el;
   };
   const seg = (title, ...buttons) => element('span', { className: 'seg', title }, ...buttons);
+  // the gear: what is set once and then left alone
+  const settings = group('Settings', element('span', { className: 'seglabel', textContent: 'Power' }), seg('', ...powers.map(([, b]) => b)), perfText);
+  settings.className = '';
+  settings.id = 'showSettings';
+  settings.hidden = true;
+  const gearButton = button('', () => openSettings(settings.hidden));
+  gearButton.innerHTML = GEAR;
+  gearButton.title = 'Settings';
+  gearButton.setAttribute('aria-label', 'Settings');
+  gearButton.setAttribute('aria-expanded', false);
+  gearButton.setAttribute('aria-controls', settings.id);
+  const gear = element('span', { className: 'showgear' }, gearButton, settings);
+  gear.addEventListener('focusout', e => { if (e.relatedTarget && !gear.contains(e.relatedTarget)) openSettings(false); });
+  document.addEventListener('pointerdown', e => { if (!gear.contains(e.target)) openSettings(false); });
+  document.addEventListener('keydown', onKey);
   const bar = element('div', { className: 'showbar' },
     group('Session', pick, seg('', live, again)),
     group('Look', style, seg('HUD', plain, dense), seg('Frame', wide, tall), element('label', {}, showNames, ' Show names')),
-    group('Power', element('span', { className: 'seglabel', textContent: 'Power' }), seg('', ...powers.map(([, b]) => b)), perfText),
-    group('Capture', image, clipButton, full));
+    group('Capture', image, clipButton, full, gear));
   document.head.append(element('style', { textContent: CSS }));
-  container.append(bar, stage);
-  ui = { canvas, stage, style, pick, live, again, wide, tall, plain, dense, powers, clipButton, perf: perfText };
+  container.append(bar, attention, stage);
+  ui = { canvas, stage, attention, waits: [], counter, gearButton, settings, style, pick, live, again, wide, tall, plain, dense, powers, clipButton, perf: perfText };
   ctx = canvas.getContext('2d');
   document.addEventListener('visibilitychange', () => (document.hidden ? halt() : run()));
+  window.CCDash?.onSample?.(changeSource);
   renderStyles();
   renderControls();
+}
+
+function openSettings(open) {
+  ui.settings.hidden = !open;
+  ui.gearButton.setAttribute('aria-expanded', open);
+  renderPerf();
+}
+
+function onKey(e) {
+  if (!active || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === 'Escape') {   // one thing at a time: the menu, then the pinned node
+    if (!ui.settings.hidden) {
+      const inside = ui.settings.contains(document.activeElement);
+      openSettings(false);
+      if (inside) ui.gearButton.focus();
+    } else pin(null);
+    return;
+  }
+  if (/^(SELECT|INPUT|TEXTAREA)$/.test(document.activeElement?.tagName)) return;   // arrows are theirs
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    if (mode !== 'replay') return;
+    e.preventDefault();
+    jump(e.key === 'ArrowRight');
+  } else if (document.activeElement === ui.canvas && tree.root && ['ArrowUp', 'ArrowDown', 'Enter'].includes(e.key)) {
+    e.preventDefault();   // the keyboard's way to a node: Enter holds the one the card is on, up and down move along
+    const list = agentList(), held = tree.pinned && tree.info.get(tree.pinned).agent;
+    if (e.key === 'Enter') return pin(held ? null : (tree.hud.focus ?? list[0]).node);
+    const step = e.key === 'ArrowDown' ? 1 : -1;
+    const next = held ? list[(list.indexOf(held) + step + list.length) % list.length] : tree.hud.focus ?? list[0];
+    if (next !== held) pin(next.node);
+  }
 }
 
 function renderStyles() {
@@ -1470,8 +1835,7 @@ function renderPicker() {
   const option = ([value, textContent]) => element('option', { value, textContent });
   const agents = n => `${n} ${n === 1 ? 'node' : 'nodes'}`;
   const live = liveRoots().map(({ node, count }) => {
-    if (!rootNumber.has(node.id)) rootNumber.set(node.id, rootNumber.size + 1);
-    return ['live:' + node.id, `Live · ${names ? clip(node.name, 40) : 'session ' + rootNumber.get(node.id)} · ${agents(count)}`];
+    return ['live:' + node.id, `Live · ${names ? clip(node.name, 40) : 'session ' + numberOf(node.id)} · ${agents(count)}`];
   });
   const past = runs.filter(r => !r.open).map(r => {
     const when = new Date(r.startedAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -1493,6 +1857,7 @@ function renderControls() {
   ui.live.setAttribute('aria-pressed', mode === 'live');
   ui.again.disabled = !choice;
   ui.again.setAttribute('aria-pressed', mode === 'replay');
+  ui.again.title = mode === 'replay' ? 'Play again. Left and right arrow: to the launch, wait or failure before or after' : '';
   ui.wide.setAttribute('aria-pressed', !portrait);
   ui.tall.setAttribute('aria-pressed', portrait);
   ui.plain.setAttribute('aria-pressed', hudMode === 'clean');
@@ -1504,6 +1869,7 @@ function renderControls() {
   ui.clipButton.textContent = recorder ? '■ Stop recording' : 'Record clip';
   ui.clipButton.classList.toggle('recording', !!recorder);
   if (choice) ui.pick.value = choice;
+  renderAttention();
 }
 
 function setStyle(id) {
@@ -1519,6 +1885,7 @@ function setNames(on) {
   names = on;
   for (const sn of tree.list) sn.label = labelOf(sn);
   renderPicker();
+  renderAttention();
 }
 
 function setFrame(tall) {
@@ -1555,9 +1922,11 @@ window.Show = {
   mount,
   setNodes(nodes) {
     liveNodes = nodes;
+    nodesAreSample = sampleOn();
     hasData = true;
     liveDirty = true;
     settleChoice(false);
+    if (active) renderAttention();
   },
   setActive(on) {
     if (!ui || on === active) return;

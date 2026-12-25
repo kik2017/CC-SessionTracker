@@ -831,8 +831,16 @@ in `border`/`borderHi`/`ice`, and they are static.
 
 - The centrepiece is always ice: `iceHot` at its hottest point, `ice` for luminous geometry, `iceDeep`
   for depth. It never changes hue with state.
-- State is shown at the nodes: each node's endpoint is filled with its status colour, with a thin ring
-  in its identity colour. The host sets `node.color` (the identity colour) on every scene node.
+- **Changed in 0.2 (section 8 wins):** a node's core shows which tool it is, a copper circle for
+  Claude or an ice rounded square for Codex, and its status is the outer ring with the status glyph at
+  two o'clock. The identity colour no longer rings the node; it stays on bars, ridges, leader lines and
+  log accents. The same mark replaces the square swatch in the roster and the callout card and the
+  diamonds in `cube`. Because a square now means Codex, plain colour keys (model mix, callout) are
+  short bars. Drawing helpers: `ShowTheme.app`, `ShowTheme.mark()`, `ShowTheme.node()`.
+- New scene fields for styles: `scene.pinned`; on nodes `app`, `lit` (on the pinned node's line back
+  to the core) and `dim`. New for panels: `hud.pinned`, `hud.marks` (replay marks for launches, waits
+  and failures), `hud.totals.apps`; on agents `app` and `quiet` (seconds since last activity, or null).
+- The host still sets `node.color` (the identity colour) on every scene node.
 - Styles read `ShowTheme` directly. `scene.palette` stays for old code, with new values
   (`bg #080B14`, `core #F5FEFF`, `working #70DEFF` meaning the centrepiece's ice, `done`, `waiting`,
   `failed`, `idle` as `status.*`, `text #F3F5FA`).
@@ -953,3 +961,457 @@ These override the rest of this section where they differ.
   carries no number; counts rise in proportion above it.
 - **Settle window:** it is measured on the animation clock (`hud.time`), which panels ease by, not on
   the wall clock, so a flash cannot be left frozen when frames arrive very far apart.
+
+---
+
+## 7. More tools (0.2): Claude Code everywhere, and Codex
+
+From 0.2 the tree holds sessions of more than one tool. Everything in sections 1 to 6 still holds;
+this section adds fields and rules. Nothing here changes the meaning of an old log: an event without
+`app` is a Claude Code event.
+
+Words used here: an **app** is the tool that ran the session (`claude` or `codex`). A **surface** is
+where it ran (terminal, desktop app, editor, and so on).
+
+### Who owns what in this round
+
+One owner per file. Nobody edits a file they do not own; a needed change is reported to the lead.
+
+| Owner | Files |
+|---|---|
+| lead | `SCHEMA.md`, `docs/codex-format.md`, `package.json`, merges |
+| codex-source | `lib/codex.mjs`, `test/codex.test.mjs`, `test/fixtures/codex/**` |
+| server-core | `sample/**`, `scripts/make-sample.mjs`, `lib/tree.mjs`, `lib/normalize.mjs`, `lib/sources.mjs`, `lib/paths.mjs`, `server.mjs`, `test/tree.test.mjs`, `test/platform.test.mjs`, `test/security.test.mjs`, new `test/multi.test.mjs` |
+| setup | `lib/setup.mjs`, `lib/config.mjs`, `lib/hooks.mjs`, `hooks.mjs`, `cli.mjs`, `hook-forward.mjs`, new `test/setup.test.mjs` |
+| page | `public/index.html`, new `public/onboarding.js`, `public/tour.js` |
+| show | `public/show*.js` |
+| docs | `README.md`, `docs/development.md`, `FINDINGS.md`, images in `docs/` |
+
+Build sessions never read the real `~/.claude` or `~/.codex`, never write a real settings file, and
+never touch port 58431. Tests and trial servers run on made-up data with `CCDASH_DATA`,
+`CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `CCDASH_SETTINGS` pointing into the session's own temp folder.
+
+### 7.1 Log event additions
+
+```jsonc
+{
+  "app": "codex",            // "claude" | "codex". Absent means "claude".
+  "surface": "desktop",      // see "Surfaces". Absent when unknown.
+  "src": "codex",            // new value: the event was read from a Codex session file.
+                             //   A Codex hook event has src "hook" and app "codex".
+  "at": 1798019900000,       // when it really happened (epoch ms), when that differs from ts.
+                             //   ts stays the time the server logged it, and never goes backwards in the log.
+  "ord": 412,                // codex: the record's ordinal in its session file (resume point after a restart)
+  "parentSid": "0199…",      // codex: the thread that spawned this one (session_meta.parent_thread_id)
+  "nick": "scout",           // codex: agent_nickname of a spawned thread, max 60
+  "helper": "guardian_review" // codex: this thread is plumbing, not work the user asked for (see 7.3)
+}
+```
+
+New `ev` values, all replayed like any other:
+
+| `ev` | `src` | Fields | Meaning |
+|---|---|---|---|
+| `TurnStart` | `codex` | `sid`, `at`, `model`, `effort` | A turn began (`task_started`). The node is `working`. |
+| `Surface` | `appfiles` | `sid`, `surface`, `entrypoint` | Claude Code's own session file says where `sid` runs. |
+| `Config` | `server` | `codex: true\|false`, `onboarded: true` | A setup choice changed. Not shown in a node's event list. |
+
+Codex events reuse the existing names so the reducer has one vocabulary: `SessionStart` (first sight
+of a thread: `cwd`, `surface`, `title`, `parentSid`, `nick`, `helper`), `UserPromptSubmit` (`prompt`:
+first line, redacted, max 120), `PreToolUse` / `PostToolUse` / `PostToolUseFailure` (`tool.name`,
+`tool.id` = `call_id`, `tool.summary`, `tool.ms`, `tool.error`), `Stop` (`task_complete`; with
+`abort: "interrupted"` and so on for `turn_aborted`), `StopFailure` (`task_complete.error`), and
+`Tokens` (same shape as today: `node`, `tokens: {in,out,cw,cr,msgs}`).
+
+Codex token mapping, from `token_count.info.total_token_usage`: `in` = `input_tokens` minus
+`cached_input_tokens`; `cr` = `cached_input_tokens`; `cw` = `cache_write_input_tokens` or 0; `out` =
+`output_tokens` (it already includes reasoning); `msgs` = number of `token_count` records seen.
+A `Tokens` event is written only when the total changed, and at most once every 2 s per node.
+
+### 7.2 The secrets rule for Codex
+
+The same rule as section 1: only a one-line summary of at most 100 characters, redacted, from one known
+field per tool. Nothing else of a record is stored: no message text, no command output, no diff, no
+reasoning, no file content.
+
+| Codex tool | Field used |
+|---|---|
+| shell tools (`exec`, `exec_command`, `shell`, `local_shell`, and `CommandExecution` items) | the command line |
+| `apply_patch` and `FileChange` items | the changed file paths, comma separated |
+| `mcp__*`, `McpToolCall` and anything else | no input at all; summary is empty. The name is `mcp__<server>__<tool>`. |
+
+Shell tools are stored under the name `Shell` and patches under `Patch`, whatever Codex calls them
+this month. `lib/codex.mjs` uses `redact` and the line helpers from `lib/normalize.mjs` (server-core
+exports them; nothing is copied).
+
+### 7.3 Reading Codex (`lib/codex.mjs`)
+
+Record format: `docs/codex-format.md`.
+
+```js
+// Never throws into the server. emit(fields) is the server's emit; state is the reducer state (read only).
+export function createCodexSource({ state, emit, env = process.env, now = Date.now, log = console })
+// -> { start(), stop(), scanNow(sid?): Promise<void>, enabled(): boolean, setEnabled(bool), status(): {...} }
+// status(): { home, found: bool, enabled: bool, threads: number, lastEventAt: number|null }
+```
+
+- Folder: `CODEX_HOME`, else `~/.codex`. Only `sessions/**/rollout-*.jsonl` and `session_index.jsonl`
+  inside it are ever opened. Nothing in that folder is written, ever.
+- It runs only while enabled: `CCDASH_CODEX=1` forces it on, `CCDASH_CODEX=0` off; otherwise the
+  stored config decides (7.6), and it is off until the user turns it on.
+- **Poll sizes, not times.** On Windows a Codex session file keeps its creation mtime while it grows,
+  and `fs.watch` cannot be trusted for the same reason. Every 1 s: `stat` the files known to be live.
+  Every 5 s: list the folders for today and yesterday (local dates) for new files. Once a minute, on
+  the first look and whenever reading is switched on: sweep the folders from 2 to 30 days back, one
+  `stat` per file not yet followed, because a thread stays in the folder of the day it began however
+  long it runs. Read from the last byte offset, whole lines only. A line that will not parse is
+  skipped and counted.
+- **First sight of a file.** If its last record is older than 12 hours, remember its size and import
+  nothing. Otherwise import it from the top. Imported events carry `at` (the record's time) and are
+  logged with `ts` = now. In an older folder the last record is found by reading the file's tail
+  (64 KB, up to 4 MB), and a file with no readable last record counts as quiet. A quiet file that
+  later grows is adopted: it gets a `SessionStart` with its original time and then only its new
+  records, so its turns before that are not shown and its name, without a Codex title, is its first
+  new prompt. A thread that began more than 30 days ago is found only if the log already knows it or
+  a hook names it.
+- **Restart.** The reducer keeps, per Codex thread, the highest `ord` applied (`state.codex`, a Map of
+  thread id to `{ ord }`, filled during replay). A file is re-read from the top and records with an
+  ordinal at or below that are skipped, so nothing is logged twice.
+- **Ids.** `sid` is the thread id (`session_meta.id`), never the shared `session_id`.
+- **Threads that are plumbing.** `thread_source` of `guardian_review` or `memory_consolidation`, and
+  `source.subagent` kinds other than `thread_spawn`, get `helper`. They make no node; their tokens are
+  added to the parent's `helpers`, exactly like Claude Code's unnamed helper agents.
+- **Titles** come from `session_index.jsonl` (`thread_name`), re-read when its size changes, and are
+  sent as a `SessionStart`-less update: an `AppId` event with `app: "codex"`, `sid`, `title`.
+- **Surface** from `originator`: `Codex Desktop` → `desktop`; `codex-tui`, `codex_cli_rs` → `cli`;
+  `codex_exec` → `exec`; `codex_vscode` → `vscode`; `Claude Code` → `plugin`; anything else → the
+  originator, lower-cased, max 24. A spawned thread takes its parent's.
+- A tool call record becomes `PreToolUse` when it is read and its output record becomes `PostToolUse`
+  (or `PostToolUseFailure` when the matching completed item says `failed`, or the exit code is not 0).
+  Completed-item records are not turned into second copies of calls already reported.
+
+### 7.4 Reducer additions (`lib/tree.mjs`)
+
+- A node gains `app` (`"claude"` default) and `surface` (`""` when unknown). A subagent, workflow or
+  placeholder takes them from its parent.
+- Node times use `at` when an event has one: `startedAt`, `lastEventAt`, `endedAt`, `waitingSince`,
+  `tool.since`. Run opening and closing, placeholder expiry and every other time rule keep using `ts`.
+- A Codex thread with `parentSid` (and no `helper`) is a node of kind `subagent`, id `s:<sid>`, child of
+  `s:<parentSid>`, `link: "confirmed"`, named from `nick`, else its first prompt, else `"agent"`.
+  Its `agentType` is `nick`. It is `done` at its own `Stop`, `failed` at `StopFailure`, and revived by a
+  later `TurnStart`. A parent that arrives later adopts it.
+- A root Codex thread is a `session`: `working` on `TurnStart`, `UserPromptSubmit` and tool events;
+  `idle` on `Stop`; `failed` on `StopFailure`. Codex writes no end record, so a Codex session is never
+  `done`; it leaves the live list by the ordinary 12-hour rule.
+- `waiting` for Codex comes only from a hook `PermissionRequest` with `app: "codex"` (7.5). While a
+  node is `waiting`, a `PreToolUse` with `src: "codex"` leaves it waiting (the file is read a moment
+  after the hook fires). `PostToolUse`, `PostToolUseFailure`, `Stop`, `TurnStart` and
+  `UserPromptSubmit` clear it, as for Claude.
+- Runs: a root Codex session that spawns threads opens a run under the existing rules.
+- **Claude calling Codex.** A Codex root whose surface is `plugin` is attached to the Claude node that
+  called it: the node whose `PreToolUse` of `Bash` or `PowerShell` has a summary containing `codex`
+  (any case), fired at most 30 s before the thread's `at`, in the same `cwd` when both are known;
+  the latest such call wins; `link: "inferred"`. No match: it stays a root.
+- `Surface` sets `surface` on `s:<sid>`: `entrypoint` `cli` → `cli`; `claude-desktop` → `desktop`;
+  `claude-vscode` → `vscode`; a value starting `sdk` → `sdk`; containing `jetbrains` → `jetbrains`;
+  anything else → the value, max 24.
+- `Config` updates `state.config` (`{ codex: bool, onboarded: bool }`) and makes no node.
+
+Node, as sent to the page, gains:
+
+```jsonc
+"app": "codex",          // "claude" | "codex"
+"surface": "desktop",    // "" | cli | desktop | vscode | jetbrains | sdk | exec | plugin | other text
+```
+
+`RunSummary` gains `"apps": ["claude", "codex"]`: the apps of its nodes, root's first.
+`/api/run/events` is unchanged; Codex tool names arrive as `Shell`, `Patch`, `MCP`.
+
+### 7.5 Hooks for Codex, and new Claude events (`lib/hooks.mjs`, `hook-forward.mjs`)
+
+- Claude: unchanged, plus any event server-core asks for in its report. `cc-dashboard hooks …` keeps
+  working exactly as before; `--tool claude` is the default.
+- Codex: `cc-dashboard hooks show|install|remove --tool codex` works on `CODEX_HOME/hooks.json`
+  (`CCDASH_CODEX_HOOKS` points it at another file, for trying it on a copy). It adds one entry each for
+  `PermissionRequest`, `SessionStart` and `Stop`: `type: "command"`, `async: true`, `timeout: 5`,
+  running `node <path>/hook-forward.mjs --app codex [--port N]`. Entries of other tools in the file
+  are never touched; ours are recognised by the forwarder path. A backup is written first, as for
+  Claude. Codex asks the user to trust new hooks once; the installer says so.
+- `hook-forward.mjs --app codex` posts `{ "_app": "codex", ...payload }`. Still silent, still exit 0,
+  still under 2 s. `normalize` turns that into a log event with `app: "codex"`, `src: "hook"`; `sid` is
+  the thread id taken from the file name in `transcript_path` when there is one, else `session_id`.
+  Only `PermissionRequest` changes the tree; `SessionStart` and `Stop` from a Codex hook only make the
+  Codex source read that thread's file at once instead of at the next poll.
+
+### 7.6 Setup: config, the first-run API, and the guarded write
+
+`lib/config.mjs` (`loadConfig(dataDir)`, `saveConfig(dataDir, config)`): `config.json` in the data folder, mode 0600: `{ "codex": false, "onboarded": false }`.
+Read at start; every change is also logged as a `Config` event so replay and the file agree (the
+file wins at start).
+
+`lib/setup.mjs` exports `async setupRoutes(req, res, ctx)`, which resolves `true` when it handled the
+request. `server.mjs` awaits it first for any path starting `/api/setup`, before its own method check. `ctx`: `{ port, dataDir, version, config, setConfig,
+codex (the source), state, token }`. `setConfig(patch)` is the server's: it merges, saves, logs the `Config`
+event and switches the Codex source on or off. Placeholder versions of `lib/codex.mjs`, `lib/config.mjs` and
+`lib/setup.mjs` with these signatures are on the branch, so each owner can build against the others.
+
+| Method and path | Returns |
+|---|---|
+| `GET /api/setup` | `{ version, firstRun, token, onboarded, sample: true, claude: ToolStatus, codex: ToolStatus }` |
+| `GET /api/setup/preview?tool=claude\|codex` | `{ file, exists, backup, text }`: what Connect would add, as the same text `hooks show` prints |
+| `POST /api/setup/hooks` `{ tool, action: "install"\|"remove" }` | `{ ok, file, backup, added: [event…], note }` |
+| `POST /api/setup/config` `{ codex?, onboarded? }` | `{ ok, config }` |
+
+```jsonc
+// ToolStatus
+{
+  "found": true,                  // the tool's own folder exists on this computer
+  "folder": "C:\\Users\\…\\.codex",
+  "hooks": "installed",           // "installed" | "partial" | "missing"
+  "missing": ["PermissionRequest"],
+  "reading": true,                // codex only: the session files are being read
+  "sessions": 12,                 // sessions of this app the dashboard has seen
+  "lastEventAt": 1798019904655,   // null when nothing has ever arrived
+  "surfaces": ["desktop", "cli"]  // seen so far
+}
+```
+
+`firstRun` is true when `onboarded` is false and the log holds no session at all.
+
+**The guarded write.** `POST /api/setup/*` changes files, so it is refused (`403`) unless all of these
+hold: the `Host` header is the dashboard's own; the `Origin` header is present and is exactly
+`http://127.0.0.1:<port>` or `http://localhost:<port>`; the `X-CCDash-Token` header equals the token;
+the content type is `application/json`; the body is under 4 KB. The token is 32 random bytes made at
+server start, kept in memory only, and given out only by `GET /api/setup`, which a page on another
+origin cannot read. `tool` and `action` are checked against the two fixed lists; no path or command
+ever comes from the request. The only files this API can write are the two settings files the
+installer already knows and `config.json`.
+
+### 7.7 The sample run (owner: server-core)
+
+A made-up run ships with the program so a new user can see every view before connecting anything.
+
+- `sample/events.jsonl`: a log in the format of section 1, written by `scripts/make-sample.mjs` (kept,
+  so it can be regenerated). All names are invented. It holds one run: a Claude Code root in the
+  terminal with subagents and a workflow, a Codex thread it called through the plugin (`surface:
+  "plugin"`) with one spawned Codex thread, one node `waiting` on a permission prompt, one `failed`
+  node, tool calls and token rises throughout, about four minutes long.
+- The server replays it into a second, separate state. It never touches the real log.
+- Every `GET /api/*` endpoint of section 3 answers from the sample when the query has `sample=1`
+  (`/api/stream?sample=1` too). Times are shifted so the sample's last event is about 20 s before the
+  request; the shifted state is rebuilt at most once a minute.
+
+### 7.8 Not in this round
+
+Codex cloud tasks, ChatGPT conversations, approving a request from the dashboard, and any change to
+the three Show styles' own drawing beyond node identity and status. Also left out: a history of waits
+in `/api/run/events`, so a replay marks only the waits still open at the end of the run.
+
+### 7.9 Settled while building
+
+Where 7.1 to 7.7 were silent or wrong, this is what the code does. These lines win over the text above.
+
+**Log and reducer**
+
+- A wait set by a Codex hook is not cleared by a tailed record whose `at` is before `waitingSince`: a
+  file read just after the hook can still hold older records.
+- A Codex hook `Stop` ends a wait and does nothing else, so approval alerts work with reading off.
+- `Stop` with `abort` makes a spawned thread `done` and a root `idle`; the reason is in the event list.
+- A Codex title (`AppId` with `app: "codex"`, `title`, no `appId`) outranks the first prompt and can
+  be replaced by a later title. A nickname outranks both.
+- The 12-hour rule uses `lastEventAt`, so an imported thread counts from when it last did something.
+- `state.codex` keeps the highest `ord` per thread as a maximum only. Events at or below it are still
+  applied (`Tokens` and `AppId` can carry one); the reader does the de-duplication.
+- A helper thread sends one event, `SessionStart` with `helper` and `parentSid`, and makes no node. Its
+  usage arrives as a `Tokens` event of the parent with `helpers: { total, agents }`. A helper of a
+  helper goes to the first real thread.
+- An unadopted Codex thread is, until its parent is seen, a root of kind `subagent`.
+- Imported history: runs go by `ts`, so a fan-out read after the fact has a run that starts at import
+  time, while its nodes show their real times.
+- `Surface` also fills in agents already under the session that have no surface yet.
+- At start a `Config` event is logged when `config.json` and the replayed log disagree.
+- `UserPromptSubmit` can have no `prompt` (an image only). A command's summary is its first line only;
+  a failed command stores `exit code N` and nothing of its output.
+- Claude Code's `Interrupt` event (Esc ends the turn; Claude Code 2.1.335 and later) is understood by
+  the reducer: stored as `interrupt: { source, reason }`, the session becomes `idle`. **The installer
+  does not add it in 0.2**: an older Claude Code that reads the same settings file shows a warning at
+  the start of every terminal session for an event name it does not know.
+
+**Setup API**
+
+- What the guard is for: it stops a web page in the user's browser from changing anything, which is
+  the attack a local server is exposed to. It does not stop another program on the same computer: a
+  non-browser client can read the token from `GET /api/setup` and send any `Origin`. Such a program
+  can only pick from the fixed lists (install or remove this dashboard's own hooks, turn Codex reading
+  on or off); it cannot choose a path or a command. On a computer with several user accounts, another
+  account can reach `127.0.0.1` too, as it already could read the page in 0.1.
+- `ctx` is `{ port, dataDir, version, setConfig, codex, state, token, config }`; `config` is a getter,
+  read on every request. `setConfig(patch)` takes only the booleans `codex` and `onboarded`, saves
+  first, and throws without changing anything when it cannot save.
+- Answers: 403 `{ error }` when a guard fails (a body of 4096 bytes or more included); 405 for a wrong
+  method; 400 `{ ok: false, error }` for an unknown tool or action or a bad body; 409
+  `{ ok: false, error }` when the settings file cannot be read or written (it is left untouched); 500
+  with the message when saving the config fails.
+- `hooks: "installed"` means the entries are in the file, aim at this dashboard's port and the
+  forwarder exists. It does not mean Codex trusts them.
+- `note` is a string, `""` when there is nothing to say; `backup` is null when there was no file or
+  nothing changed; `added` lists only events that did not reach this dashboard before.
+- The Codex command uses the full path to Node, because the portable package has no `node` on PATH.
+  Install refuses a path holding characters such as `%` or `$` that would break the command line.
+- The forwarder's 2 s limit covers reading its input and sending together.
+
+**Sample**
+
+- Only `sample=1` counts. The sample's times move: it stays put while a `/api/stream?sample=1` is open
+  (up to 15 minutes) and otherwise moves after a minute. An older sample run id still answers.
+
+---
+
+## 8. The page in 0.2: tool identity, first run, tour, a more useful Show
+
+Decided with the outside design review of 25 December 2026. Owners: `page` for `index.html`,
+`onboarding.js`, `tour.js`; `show` for `show*.js`. (`public/sample.js` in the table of 7 is not
+needed: the sample comes from the server, 7.7.)
+
+### Shared between the two owners
+
+`index.html` defines, before any other script runs:
+
+```js
+window.CCDash = {
+  sample: false,                 // true while the sample run is on screen
+  api(path),                     // the path with sample=1 added when sample is on, joined with ? or &
+  onSample(fn),                  // fn(sample) is called whenever sample mode changes
+  focusNode(id),                 // Live tab: open that node's row and detail
+};
+```
+
+Every request either owner makes for `/api/…` goes through `CCDash.api`. The Show host re-reads its
+run list when `onSample` fires. The server must serve `/onboarding.js` and `/tour.js` (server-core adds
+them to the static routes).
+
+### Tool identity
+
+- **Shape and colour together.** Claude Code: a copper circle. Codex: an ice rounded square. These
+  are the dashboard's own marks; neither tool's logo is used. Copper and ice come from
+  `show-theme.js`; no new colours.
+- **Live and History rows:** the mark (12 x 12 px, the Codex square with a 2 px corner) sits right
+  after the tree indentation, before the name, and is named `Claude Code` or `OpenAI Codex`. A muted
+  label says how a session was started: `Terminal`, `Desktop app`, `VS Code`, `JetBrains`, `SDK`,
+  `exec`, `started from Claude` (surface `plugin`). It shows only on root sessions and on a Codex
+  session shown under a Claude session; descendants show none, so a label can never be read as
+  parentage. The name gives way before the label does. An unknown surface shows no label. The
+  tooltip and the drawer's `Runs in` keep the full line, for example `Codex · started from Claude`.
+  Tree lines stay neutral.
+- **Status keeps its own channel:** the status column and the row background belong to status and
+  nothing else. Each status has a glyph and a word, never colour alone: pause bars for waiting, a
+  cross for failed, a tick for done, a turning arc for working, a hollow circle for idle.
+- **Filter chips** `All`, `Claude`, `Codex`, shown only when both apps have nodes. Filtering to one
+  app keeps the ancestors of its nodes on screen, dimmed.
+- **Honest about Codex.** Codex shows `waiting` only when its approval alerts are connected. When
+  they are not, the Codex chip carries a muted `no approval alerts` note that opens Setup; nothing is
+  ever guessed from silence. A Codex tool call is labelled `Last used`, not as running, with the
+  tooltip `Codex's files do not say what is running right now. This is its most recent tool call.`
+- `quiet 9h` beside a working row becomes `no activity for 9h`. The ancestor badge reads
+  `↓ 1 waiting`. A failed row keeps its reason on the same line and drops a reason that says nothing
+  new (`failed`, `task failed`).
+- **The waiting banner** leads with who waits: `Needs input`, the tool mark, the session's name, then
+  `· in <root>` in muted text, and the button `View session`, which expands ancestors, lifts a filter
+  that hides the row, scrolls to it, selects it and opens its drawer. With several waiting:
+  `2 sessions need input`, the first named as above, then one button per other session. The drawer
+  of a waiting session says where to answer: `Answer it in Claude Code (Terminal).`,
+  `Answer it in Codex (Desktop app).`, or without the brackets when the surface is unknown.
+
+### First run (`onboarding.js`)
+
+One welcome surface with states, in front of the ordinary page. Shown when `/api/setup` says
+`firstRun`; always reachable from a help menu (`?`) in the header holding `Setup` and `Take the tour`.
+
+1. **Welcome**: heading `See which AI session needs you`; text `Follow Claude Code and Codex sessions
+   on this computer. Spot agents waiting for input, even several levels deep.`; smaller, `Your session
+   data stays on this computer.`; two equal buttons, each with a small line beneath:
+   `Explore a sample run` / `Try it without changing anything.` and `Connect my tools` / `Review the
+   settings change before applying it.` The illustration's three lower nodes are captioned `Claude`,
+   `Codex`, `Needs input`.
+2. **What we found**: one card per app, surfaces listed inside the card. Neither found: `We didn't
+   find Claude Code or Codex on this computer.` with `Explore a sample run`, `Check again`, and links
+   to each tool's install page. One found: its card, the other folded under `Other supported tools`.
+   Connecting both is never required.
+3. **Connect Claude Code**: `We'll add a small setting so Claude Code can tell this dashboard what's
+   happening. We'll save a backup first.` `See exactly what changes` opens the file path and the exact
+   text from `/api/setup/preview`. Buttons `Back up and connect`, `Cancel`. Setup also has `Disconnect`.
+4. **Connect Codex**: `Start tracking Codex`, with `We'll read Codex's own session files on this
+   computer. Nothing is changed.` Once on: `Activity tracking on`. Then, separately:
+   `Want approval alerts too?` / `Codex already shares activity through local files. Enable alerts to
+   see when it needs your permission.` Button `Enable approval alerts`, then the instruction
+   `Choose Trust in Codex` (terminal: `/hooks`; app: Settings > Hooks). A `What's tracked` disclosure
+   lists the limits: a tool call appears when it starts and its result when it finishes, the row says
+   `Last used` because Codex's files do not say what is running at this moment; cloud tasks are not
+   visible.
+5. **Ready**: `Ready for your first session` / `Start a session or send a message in Claude Code.
+   We'll confirm when we hear from it.` State line `Settings saved · Waiting for first activity`, then
+   `First activity received ✓`. `Open dashboard` is available at once. No spinner without end, no
+   timeout error, no forced test. Approval alerts are confirmed separately from activity.
+
+Closing the welcome surface posts `onboarded: true`. Nothing is written to any file without a click
+on a button that says what it does.
+
+### Sample mode
+
+`Explore a sample run` sets `CCDash.sample`, opens the Show tab on the sample run, and shows a fixed
+badge `Sample data · Exit sample` on every tab until the user leaves it. It invites the tour; it does
+not start it.
+
+### Tour (`tour.js`)
+
+Five steps on the sample run, about 40 seconds, opt-in only. Progress shown; `Next`, `Skip` and
+Escape always work, `Back` from step 2 on; it never advances by itself and never opens over real
+work unasked.
+
+1. **Follow a session across tools**: `Copper circles are Claude. Ice squares are Codex. Follow the
+   branch from “Plumwick offline mode” to “Look for races in the offline queue” to see Claude start
+   Codex.` The two marks are drawn beside the words. The spotlight covers the Name column with its
+   tree lines; the card sits beside it without covering the two named rows.
+2. **Find who needs you**: `Yellow means someone is waiting for your input. Select the alert to find
+   them.` The user clicks the alert to go on.
+3. **See what a session is doing**: `Select any session to inspect its activity, model and token
+   usage.`
+4. **Review past sessions**: `Find previous runs and replay how they unfolded.`
+5. **Watch the run in Show**: `Watch a run come alive, change its style or record a clip.`
+
+### Empty states
+
+Live: `Nothing running right now.` with `View history` and `Explore a sample run`. History: `Your
+past sessions will appear here.`
+
+### Show (owner: show)
+
+Keep the spectacle: type, orbits, glow, panels and the three styles stay as they are.
+
+- **Identity in the core, status on the rim.** A node's core is a copper circle (Claude) or an ice
+  rounded square (Codex). Status is an outer ring with a small glyph at two o'clock: waiting pulses
+  slowly, failed keeps a cross. It must still read in greyscale and at half size: cores are always
+  solid (glow sits behind them), a dark gap separates core and ring, the ring is round for both
+  tools, and cores have a minimum size (about 14 px, more for the waiting or pinned node, in a
+  901 x 825 Wide window). When a run has both tools the top band carries a key with the real marks
+  and node counts, `● Claude 11   ■ Codex 2`.
+- **Attention strip:** sessions waiting on the user, each with the tool mark, a tag and how long it
+  has waited, in fixed-width digits: `● Claude · session 1 · A-02 · 28s`, or the real name in place
+  of the tag when `Show names` is ticked. Pointing at a tag lights its node and its line back to the
+  core; clicking one focuses it on the Live tab. Hidden when nobody waits. Live runs only, never
+  during a replay, and never in a saved image, a clip, full screen or Clean.
+- **The waiting node's card** stays at least 12 px clear of the node and is joined to it by a fine
+  leader line.
+- **Credit:** `CC-SESSIONTRACKER · © 2026 @WAITINGONTHECAT`, drawn with the frame in `text2`, in
+  every mode and in saved images and clips. It holds no session data.
+- **Pin a node:** clicking a node locks the view on it, lights its ancestry, and filters the event
+  panels to it. Click again or Escape to release.
+- **Since last activity** beside each node's runtime in the roster, so long silence shows.
+- **Per-app tokens** as a second line under the token counter, revealed by clicking it. Descendants
+  are never counted twice.
+- **Toolbar:** power budget and frame-rate read-outs move into a gear menu. Style, layout, run and
+  replay stay on the bar.
+- If time allows: marks on the replay timeline for failures, waits and agent launches, with jump keys.
+
+Not taken from the review: removing the Node Snapshots, Agent Space and Activity Terrain panels. The
+dense panels were asked for by the owner and are part of the look.

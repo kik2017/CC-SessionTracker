@@ -1,7 +1,8 @@
 // Show style "Matrix globe": the tree on spherical shells around a glowing core, inside a slowly
 // turning wireframe globe, over falling code rain. The contract is SCHEMA.md sections 4 and 6.
-// Globe, grid and core are always ice. A link carries its agent's colour, faintly; state shows at
-// the node's end.
+// Globe, grid and core are always ice. A link carries its agent's colour, faintly; the node's end shows
+// its tool in the core and its state on the rim. With a node pinned, the globe turns it to the front and
+// holds it there, its line back to the core is lit and the rest stands back.
 (() => {
   const T = window.ShowTheme;
   const TAU = Math.PI * 2;
@@ -259,16 +260,28 @@
   }
 
   // ---- the style ----------------------------------------------------------------------------------
-  // A node's end: a dark collar, a thin ring in the agent's own colour, and a disc in its status
-  // colour with the status glyph cut into it, so status never rests on colour alone.
-  function endpoint(ctx, x, y, r, status, own, alpha, width) {
-    ctx.globalAlpha = 0.9 * alpha;
-    circle(ctx, x, y, r * 1.55, T.bg);
-    ctx.globalAlpha = alpha;
-    circle(ctx, x, y, r * 1.55, null, own || T.silver, width);
-    circle(ctx, x, y, r, T.status[status] || T.status.idle);
-    T.glyph(ctx, status, x, y, r * 1.2, T.bg);
-    ctx.globalAlpha = 1;
+  // Where the globe has to stand for a node to be in front, a little to one side: straight ahead its line
+  // to the core would be a dot. The nearer side wins.
+  const ASIDE = 0.7;
+  function facing(dir, spin) {
+    const ahead = -Math.atan2(dir[0], dir[2]);
+    const turn = to => Math.atan2(Math.sin(to - spin), Math.cos(to - spin));
+    const left = turn(ahead - ASIDE), right = turn(ahead + ASIDE);
+    return Math.abs(left) < Math.abs(right) ? left : right;
+  }
+
+  const sizeAt = depth => Math.max(4.4, 9 - 1.3 * depth);
+  const reach = (node, p, u) => (node.rim ? node.rim * 0.7 : u * sizeAt(node.depth) * p.s * 1.6);   // out to a node's ring
+
+  // Takes the first `r` pixels around `end` off the front of a line.
+  function shorten(line, end, r) {
+    const away = p => Math.hypot(p.x - end.x, p.y - end.y);
+    while (line.length > 1 && away(line[1]) <= r) line.shift();
+    if (line.length < 2) { line.length = 0; return; }
+    const from = away(line[0]), to = away(line[1]);
+    if (from >= r) return;
+    const f = (r - from) / (to - from), [p, q] = line;
+    line[0] = { x: p.x + (q.x - p.x) * f, y: p.y + (q.y - p.y) * f };
   }
 
   // The host may magnify the style about its core, which puts the edges of the frame off screen.
@@ -278,14 +291,16 @@
     const { w, h, safe, zoom = 1 } = scene;
     const coreY = safe.y + safe.h * 0.505;
     const left = cx / zoom - 16, right = (w - cx) / zoom - 16;
-    const up = cy - (coreY - coreY / zoom) - 16, down = coreY + (h - coreY) / zoom - 16 - cy;
+    // below, the safe box ends where the host's own card and gauges begin
+    const foot = Math.min(h, safe.y + safe.h);
+    const up = cy - (coreY - coreY / zoom) - 16 - (scene.headroom || 0), down = coreY + (foot - coreY) / zoom - 16 - cy;
     const ease = (d, room) => {
       const limit = Math.max(1, room), knee = limit * 0.82, past = Math.abs(d) - knee;
       return past <= 0 ? d : Math.sign(d) * (knee + (limit - knee) * (1 - Math.exp(-past / (limit - knee))));
     };
     return v => {
       const q = project(v);
-      const size = u * (7.7 * 2.46 * Math.max(1, q.s) + 1.2);    // the largest a node and its rings can be
+      const size = Math.max(u * 7.7 * 1.2 * Math.max(1, q.s), (scene.least || 0) * 1.27) * 2.3;    // the largest a node and its rings can be
       q.x = cx + ease(q.x - cx, (q.x < cx ? left : right) - size);
       q.y = cy + ease(q.y - cy, (q.y < cy ? up : down) - size);
       return q;
@@ -375,24 +390,37 @@
       if (grown <= 0) return;
       const pts = s.path.map(project);
       const status = node.status, alert = status === 'waiting' || status === 'failed';
-      const strength = { working: 0.85, waiting: 0.76, failed: 0.66, done: 0.64, idle: 0.5 }[status] ?? 0.5;
+      const lit = node.lit || 0, plain = { working: 0.85, waiting: 0.76, failed: 0.66, done: 0.64, idle: 0.5 }[status] ?? 0.5;
+      const strength = (plain + (1 - plain) * lit) * (1 - 0.7 * (node.dim || 0));
       const a = pts[0], b = pts[16];
       const va = visibility(a.z), vb = visibility(b.z);
       const vis = (va + vb) / 2;
       const last = grown * 16, whole = Math.floor(last);
-      ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      for (let i = 1; i <= whole; i++) ctx.lineTo(pts[i].x, pts[i].y);
+      const line = pts.slice(0, whole + 1);
       let head = pts[whole];
       if (whole < 16) {
         const f = last - whole, p = pts[whole], q = pts[whole + 1];
         head = { x: p.x + (q.x - p.x) * f, y: p.y + (q.y - p.y) * f };
-        ctx.lineTo(head.x, head.y);
+        line.push(head);
       }
+      // it stops at the rim of the node at either end: across the core it would hide which tool that is
+      if (node.depth > 1) shorten(line, a, reach(node.parent, a, u));
+      line.reverse();
+      shorten(line, b, reach(node, b, u));
+      ctx.beginPath();
+      line.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
       ctx.strokeStyle = node.color || T.silver;
-      ctx.globalAlpha = strength * (alert ? Math.max(vis, 0.55) : vis);
+      const shown = alert || lit ? Math.max(vis, 0.55 + 0.45 * lit) : vis;
       ctx.lineCap = 'round';
-      ctx.lineWidth = u * (0.8 + 1.8 * vis) * (a.s + b.s) / 2;
+      ctx.lineWidth = u * (0.8 + 1.8 * shown) * (a.s + b.s) / 2 * (1 + 0.5 * lit);
+      if (lit) {            // a soft edge of light along the way home
+        const width = ctx.lineWidth;
+        ctx.globalAlpha = 0.22 * lit;
+        ctx.lineWidth = width * 4;
+        ctx.stroke();
+        ctx.lineWidth = width;
+      }
+      ctx.globalAlpha = strength * shown;
       ctx.stroke();
       ctx.globalAlpha = 1;
       if (!scene.reducedMotion && age >= 0 && age < IMPULSE) {
@@ -407,8 +435,9 @@
       if (born < 0) return;
       const status = node.status, alert = status === 'waiting' || status === 'failed';
       const hue = T.status[status] || T.status.idle;
-      const vis = alert ? 1 : visibility(p.z);
-      const r = u * Math.max(4.4, 9 - 1.3 * node.depth) * (alert ? Math.max(p.s, 1) : p.s);
+      const back = 1 - 0.68 * (node.dim || 0);
+      const vis = (alert || node.lit ? 1 : visibility(p.z)) * back;
+      const least = T.least(scene, node), r = Math.max(u * sizeAt(node.depth) * (alert ? Math.max(p.s, 1) : p.s), least);
       const changed = scene.time - s.statusAt;
       const tool = scene.time - s.toolAt;
       ctx.lineCap = 'round';
@@ -431,32 +460,18 @@
         glow(ctx, hue, p.x, p.y, r * (5 - 2.4 * t), 0.4 * vis);
       } else if (status === 'waiting') {
         size = r * 1.2;
-        glow(ctx, hue, p.x, p.y, r * 6, 0.55);
+        glow(ctx, hue, p.x, p.y, r * 6, 0.55 * back);
       } else if (status === 'failed') {
         const flash = changed >= 0 && (changed < 0.16 || (changed > 0.3 && changed < 0.46));
         size = r * 1.2;
-        glow(ctx, hue, p.x, p.y, r * (flash ? 11 : 4.5), flash ? 1 : 0.4);
+        glow(ctx, hue, p.x, p.y, r * (flash ? 11 : 4.5), flash ? 1 : 0.4 * back);
       } else {
         size = r * 0.9;
       }
-      endpoint(ctx, p.x, p.y, size, status, node.color, 0.35 + 0.65 * vis, 1.4 * u);
-      if (alert) {                        // an outer broken ring for the two that want a person
-        ctx.strokeStyle = hue;
-        ctx.lineWidth = 2.2 * u;
-        const parts = status === 'failed' ? 3 : 1;
-        for (let i = 0; i < parts; i++) {
-          ctx.beginPath();
-          if (parts > 1) ctx.arc(p.x, p.y, size * 2.05, i * TAU / 3 - 1.25, i * TAU / 3 + 0.35);
-          else ctx.arc(p.x, p.y, size * 2.05, -0.3 * Math.PI, 1.3 * Math.PI);
-          ctx.stroke();
-        }
-      }
-
-      if (tool >= 0 && tool < 0.45 && !alert) {          // a tool call ignites the node
-        const k = 1 - tool / 0.45;
-        glow(ctx, T.iceHot, p.x, p.y, r * 6, k * vis);
-        circle(ctx, p.x, p.y, r * (0.5 + 0.6 * k), rgba(T.iceHot, k * vis));
-      }
+      if (node.hot) glow(ctx, hue, p.x, p.y, r * 6.5, 0.75 * node.hot);
+      // a tool call lights the space behind the node, so its core keeps its colour
+      if (tool >= 0 && tool < 0.45 && !alert) glow(ctx, T.iceHot, p.x, p.y, r * 6.5, (1 - tool / 0.45) * vis);
+      node.rim = T.node(ctx, node, p.x, p.y, Math.max(size, least), { time: scene.time, still, alpha: node.dim ? vis : 0.35 + 0.65 * vis });
     }
 
     // The core is ice whatever the root is doing; the status only sets how brightly it burns.
@@ -476,10 +491,11 @@
     }
 
     // The root's own state: a node's end on the core's inner ring, above everything else.
-    function drawRootEnd(ctx, root, x, y, u) {
+    function drawRootEnd(ctx, scene, root, x, y, u) {
       const status = root.status, r = 13 * u;
       if (status === 'waiting' || status === 'failed') {
         ctx.strokeStyle = T.status[status];
+        ctx.globalAlpha = status === 'waiting' && !scene.reducedMotion ? 0.7 + 0.3 * Math.sin(scene.time * TAU / 2.8) : 1;
         ctx.lineWidth = 2.6 * u;
         ctx.lineCap = 'round';
         const parts = status === 'failed' ? 3 : 1;
@@ -490,7 +506,8 @@
           ctx.stroke();
         }
       }
-      endpoint(ctx, x, y + r * 1.55, r * 0.5, status, root.color, 1, 1.4 * u);
+      ctx.globalAlpha = 1;
+      T.node(ctx, root, x, y + r * 1.55, Math.max(r * 0.55, T.least(scene, root)), { time: scene.time, still: scene.reducedMotion });
     }
 
     function drawDrops(ctx, scene, project, u) {
@@ -615,7 +632,10 @@
       readEvents(scene);
       replayEnding(scene);
       coreBump *= Math.exp(-scene.dt * 3);
-      spin = still ? STILL : spin + scene.dt * TURN;
+      const pinned = scene.pinned?.s.globe;
+      if (still) spin = STILL;
+      else if (pinned) spin += (scene.pinned.depth ? facing(pinned.dir, spin) : 0) * (1 - Math.exp(-scene.dt * 3));
+      else spin += scene.dt * TURN;
 
       rain(ctx, scene.w, scene.h, Math.round(15 * clamp(u, 0.75, 1.4)), scene.dt, still,
         scene.power === 'lite' ? 1 : 2, `${cx}|${cy}|${R}|${safe.y}|${safe.h}`, hush(cx, cy, R * 1.05, safe, scene.h));
@@ -658,7 +678,7 @@
 
       // Waiting and failed go on top, at full strength, wherever they are on the globe.
       for (const { node, p } of alerts) drawNode(ctx, node, p, scene, u, pulseOn(node));
-      if (root) drawRootEnd(ctx, root, cx, cy, u);
+      if (root) drawRootEnd(ctx, scene, root, cx, cy, u);
       drawLabels(ctx, scene, points, u);
     }
 

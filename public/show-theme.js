@@ -60,6 +60,102 @@ function glyph(ctx, name, x, y, size, color = status[name] ?? status.idle) {
   ctx.restore();
 }
 
+// Which tool a node belongs to, by shape and colour together: a copper circle for Claude, an ice rounded
+// square for Codex. Centred on (x, y), `size` across. Anything unknown is Claude.
+const app = Object.freeze({ claude: '#FF9C71', codex: '#70DEFF' });
+function mark(ctx, name, x, y, size, color = app[name] ?? app.claude) {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  if (name === 'codex') {
+    const side = size * 0.92;   // the same weight to the eye as the circle
+    ctx.roundRect(x - side / 2, y - side / 2, side, side, side * 0.2);
+  } else ctx.arc(x, y, size / 2, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+// A whole node: who it is in the core, how it is doing on the rim, with the status glyph at two o'clock.
+// `r` is the core's radius; nothing reaches further than REACH r from the centre, and that is what it returns.
+// The core and the dark gap round it are always solid: `alpha` is for the rim and the glyph only. The rim
+// differs by form as well as colour, so it reads in greyscale: whole when working or done, heavy and slowly
+// pulsing when waiting, in three pieces when failed, dashed when idle.
+const RIM = 1.54, REACH = 2.3, TWO = -Math.PI / 6, TAU = Math.PI * 2;
+let held = null;
+function node(ctx, { app: name, status: state }, x, y, r, { time = 0, still = false, alpha: a = 1 } = {}) {
+  if (held) held.push([ctx.getTransform(), name, state, x, y, r, time, still, a]);
+  else paintNode(ctx, name, state, x, y, r, time, still, a);
+  return r * REACH;
+}
+// The host holds a frame's nodes back until everything that would run across them is painted.
+const hold = () => { held = []; };
+function release(ctx) {
+  const nodes = held;
+  held = null;
+  if (!nodes?.length) return;
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-over';
+  for (const [place, ...rest] of nodes) {
+    ctx.setTransform(place);
+    paintNode(ctx, ...rest);
+  }
+  ctx.restore();
+}
+// The least radius of a node's core in this scene; a waiting or picked out one stands above the others.
+const least = (scene, n) => (scene.least || 0) * (1 + 0.27 * Math.max(n.status === 'waiting' ? 1 : 0, n.hot || 0));
+
+function paintNode(ctx, name, state, x, y, r, time, still, a) {
+  const hue = status[state] ?? status.idle, R = r * RIM, thin = Math.max(1.2, r * 0.2);
+  const arc = (radius, from, to) => { ctx.beginPath(); ctx.arc(x, y, radius, from, to); ctx.stroke(); };
+  const pulse = still ? 1 : 0.5 + 0.5 * Math.sin(time * TAU / 2.8);
+  ctx.save();
+  ctx.lineCap = 'butt';
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = theme.bg;
+  ctx.beginPath();
+  ctx.arc(x, y, R, 0, TAU);
+  ctx.fill();
+  mark(ctx, name, x, y, r * 2);
+
+  ctx.globalAlpha = a;
+  ctx.strokeStyle = hue;
+  ctx.lineWidth = thin;
+  if (state === 'waiting') {     // it swells outward: the gap to the core stays
+    const wide = thin * (1.2 + 0.5 * pulse);
+    ctx.globalAlpha = a * (0.6 + 0.4 * pulse);
+    ctx.lineWidth = wide;
+    arc(R + (wide - thin) / 2, 0, TAU);
+    ctx.globalAlpha = a * (0.75 - 0.55 * pulse);
+    ctx.lineWidth = thin * 0.6;
+    arc(r * (1.92 + 0.18 * pulse), 0, TAU);
+    ctx.globalAlpha = a;
+  } else if (state === 'failed') {
+    ctx.lineWidth = thin * 1.35;
+    for (let i = 0; i < 3; i++) arc(R + thin * 0.17, TWO + 0.62 + i * TAU / 3, TWO + 0.62 + i * TAU / 3 + 1.55);
+  } else if (state === 'idle') {
+    ctx.globalAlpha = 0.8 * a;
+    ctx.setLineDash([R * 0.34, R * 0.29]);
+    arc(R, 0, TAU);
+    ctx.setLineDash([]);
+    ctx.globalAlpha = a;
+  } else arc(R, 0, TAU);
+
+  // the glyph stands on the outside of the rim, far enough out for its dark notch to leave the square its corner
+  const gx = x + Math.cos(TWO) * r * 1.72, gy = y + Math.sin(TWO) * r * 1.72, size = Math.max(5, r * 0.8);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = theme.bg;
+  ctx.beginPath();
+  ctx.arc(gx, gy, Math.min(size, r) * 0.7, 0, TAU);
+  ctx.fill();
+  ctx.globalAlpha = a;
+  if (state === 'failed') {      // red is dark once the colour is gone: its cross is cut out of a solid badge
+    ctx.fillStyle = hue;
+    ctx.beginPath();
+    ctx.arc(gx, gy, size * 0.68, 0, TAU);
+    ctx.fill();
+    glyph(ctx, state, gx, gy, size * 0.86, theme.bg);
+  } else glyph(ctx, state, gx, gy, size, hue);
+  ctx.restore();
+}
+
 const theme = {
   // surfaces
   bg: '#080B14', bgCentre: '#17243C', bgEdge: '#070910',
@@ -75,7 +171,8 @@ const theme = {
   steel: '#647B9B',                                         // the second colour of a two-colour legend
   // status, and identity
   status, core: '#B8DEFF', agentRamp,
-  agentColor, alpha, glyph,
+  app,                                                      // which tool: only ever with its shape, see mark()
+  agentColor, alpha, glyph, mark, node, hold, release, least,
 };
 return Object.freeze(theme);
 

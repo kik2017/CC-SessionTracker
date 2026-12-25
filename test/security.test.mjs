@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -139,6 +139,55 @@ test('a log with made-up paths loads, and a network path in a hook does not upse
   assert.doesNotMatch(output, /survived|failed|Error/);
 });
 
+test('only the named scripts are served, and no query makes the server stumble or read a file', async t => {
+  const data = temp();
+  const probe = createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const { port } = probe.address();
+  probe.close();
+  await once(probe, 'close');
+  const env = {
+    ...process.env, CCDASH_DATA: data, CCDASH_PORT: String(port), CCDASH_NO_APPFILES: '1', CCDASH_CODEX: '0',
+    CLAUDE_CONFIG_DIR: temp(), CODEX_HOME: temp(), CCDASH_SETTINGS: path.join(temp(), 'settings.json'),
+  };
+  const server = spawn(process.execPath, [path.join(root, 'server.mjs')], { env });
+  t.after(async () => { if (server.exitCode === null) { server.kill(); await once(server, 'close'); } });
+  let output = '';
+  server.stderr.on('data', d => { output += d; });
+  await new Promise((resolve, reject) => {
+    const limit = setTimeout(() => reject(new Error(`no start: ${output}`)), 15_000);
+    server.stdout.on('data', d => { if (String(d).includes('data folder:')) { clearTimeout(limit); resolve(); } });
+  });
+  // written straight to the socket's path: fetch would tidy the dots away
+  const ask = (target, method = 'GET') => new Promise((resolve, reject) => {
+    request({ host: '127.0.0.1', port, path: target, method }, res => {
+      let body = '';
+      res.on('data', d => { body += d; });
+      res.on('end', () => resolve({ status: res.statusCode, type: res.headers['content-type'], body }));
+    }).on('error', reject).end();
+  });
+  for (const name of ['show.js', 'onboarding.js', 'tour.js']) {
+    const got = await ask(`/${name}?v=1`);
+    const there = fs.existsSync(path.join(root, 'public', name));
+    assert.deepEqual([got.status, got.type.split(';')[0]], there ? [200, 'text/javascript'] : [404, 'application/json'], name);
+  }
+  for (const target of [
+    '/tour.js/', '/tour.js/../../server.mjs', '/../server.mjs', '/tour/../../server.js', '/tour-x.js', '/onboarding.mjs', '/Tour.js',
+    '/tour%2ejs', '/show-..%2f..%2fserver.js', '/sample/events.jsonl', '/sample.js', '/config.json', '/lib/setup.mjs',
+  ]) assert.equal((await ask(target)).status, 404, target);
+
+  for (const query of ['sample=1&sample=1', 'sample=1&id=../../x', 'sample=1&id=__proto__', 'sample=1&id=constructor', 'sample=1&id=r:', 'sample=1&id=%', 'sample=1&id=%00', '&&=&sample=1']) {
+    for (const point of ['node', 'run', 'run/events']) assert.equal((await ask(`/api/${point}?${query}`)).status, 404, `${point} ${query}`);
+  }
+  for (const query of ['sample=', 'sample=true', 'sample=11', 'SAMPLE=1', 'sample%3D1']) {
+    assert.deepEqual(JSON.parse((await ask(`/api/state?${query}`)).body).nodes, [], `${query} is not the sample`);
+  }
+  assert.equal((await ask('/api/state?sample=1', 'POST')).status, 405);
+  assert.equal((await ask('/api/state?sample=1', 'DELETE')).status, 405);
+  assert.ok(!fs.readFileSync(path.join(data, 'events.jsonl'), 'utf8').includes('sample'));
+  assert.equal(output, '');
+});
+
 // ---- secrets ----
 
 const SECRETS = [
@@ -200,6 +249,14 @@ test('a secret in a failed command\'s error text is redacted before it is stored
   assert.equal(e.tool.error, 'could not connect to postgres://admin:[redacted]@db/x');
 });
 
+test('a Codex hook is held to the same rule as a Claude one', () => {
+  const summary = (tool_name, tool_input) => normalize({ _app: 'codex', hook_event_name: 'PermissionRequest', session_id: 's', tool_name, tool_input }, 1).tool.summary;
+  for (const [command, expected] of SECRETS) assert.equal(summary('shell', { command }), expected.slice(0, 100), command);
+  assert.equal(summary('shell', { command: ['curl', '-u', 'admin:S3cret', 'x.test'] }), 'curl -u admin:[redacted] x.test');
+  assert.equal(summary('mcp__vault__read', { command: 'tool --token abc' }), '');
+  assert.ok(summary('exec', { cmd: 'x y '.repeat(500) }).length <= 100);
+});
+
 test('a key cut in half by the length limit is not kept', () => {
   const padding = `token=${'x'.repeat(3980)} `; // redacted to almost nothing, so the cut end comes into view
   assert.equal(redact(`${padding}ghp_${'a1'.repeat(30)}`), 'token=[redacted]');
@@ -210,6 +267,9 @@ test('no input makes redaction slow', () => {
   const hooks = [
     ...units.map(u => ({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: u.repeat(Math.ceil(100_000 / u.length)) } })),
     ...['The session "', '<task-id>a</task-id>'].map(u => ({ hook_event_name: 'UserPromptSubmit', prompt: u.repeat(Math.ceil(400_000 / u.length)) })),
+    ...units.map(u => ({ _app: 'codex', hook_event_name: 'PermissionRequest', tool_name: 'shell', tool_input: { command: u.repeat(Math.ceil(100_000 / u.length)) } })),
+    ...['*** Update File: a\n', '*** ', '\n*** Add File: '].map(u => ({ _app: 'codex', hook_event_name: 'PermissionRequest', tool_name: 'apply_patch', tool_input: { input: u.repeat(50_000) } })),
+    { _app: 'codex', hook_event_name: 'Stop', transcript_path: '/rollout-'.repeat(50_000) },
     { hook_event_name: 'PostToolUse', tool_name: 'mcp__a__start_session', tool_input: {}, tool_response: 'Started session "'.repeat(25_000) },
   ];
   for (const payload of hooks) {

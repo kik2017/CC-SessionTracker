@@ -209,3 +209,87 @@ fails this way fires no hooks at all; the only trace is the parent's `start_sess
 
 Not used: `claude agents --json` (no parent field, no waiting field in this version, and it does not
 list subagents) and `~/.claude/jobs` (absent here).
+
+## 0.2: what was learned about Codex
+
+Added in December 2026 for Codex support. It rests on two things: the `openai/codex` source and its
+app-server schema, and the structure of real session files written by codex-cli 0.179 and the Codex
+desktop app on the same Windows 11 machine (key names and enum values only; no content was copied).
+Codex does not document any of this. **Seen** below means observed in real files; **source** means read
+in Codex's source and not seen happening. The record by record description is in
+[docs/codex-format.md](docs/codex-format.md).
+
+### Where does Codex record what a session does?
+
+One file per thread, `sessions/<year>/<month>/<day>/rollout-<local time>-<thread id>.jsonl` in
+`CODEX_HOME` (default `~/.codex`), dated by when the thread started, and appended line by line while it
+runs (**seen**). The first line is `session_meta`. Its `id` is the thread's own id; `session_id` is
+shared by a whole tree, so it cannot name a node (**seen**). A title is written only to
+`session_index.jsonl`, and not every thread has one (**seen**). Codex also has an older mode that
+numbers no lines (**source**).
+
+A thread stays in that folder however long it runs. So the reader looks for new files under today's and
+yesterday's date every few seconds, and goes through the folders from 2 to 30 days back once a minute.
+A thread that began longer ago is found only if the log already knows it or a hook names it.
+
+### Can a file's time say that a session is live?
+
+No. On Windows a session file keeps the modified time of its creation while it grows, for hours
+(**seen**). The reader compares sizes instead, and does not rely on `fs.watch`.
+
+### Where is a thread running?
+
+`originator` in `session_meta` says it. `source` does not: the desktop app and plugins that drive Codex
+both write `vscode`.
+
+| Where | `originator` | Basis |
+|---|---|---|
+| Desktop app | `Codex Desktop` | seen |
+| Started by Claude Code's Codex plugin | `Claude Code` | seen |
+| A spawned thread | its parent's | seen |
+| Editor extension | `codex_vscode` | source |
+| Terminal | `codex-tui` or `codex_cli_rs` | source |
+| `codex exec` | `codex_exec` | source |
+
+### What signals that Codex is waiting for the user?
+
+Nothing in the session files: approval and question requests are not written to them (**source**). The
+`PermissionRequest` hook is the only local signal (**source**). No real hook payload has been
+received, so the dashboard's handling of one is built from the source and documentation alone.
+
+### Is `exec` a shell command?
+
+No. Its input is a short JavaScript program that calls `tools.exec_command`, `tools.apply_patch` and
+others, so one `exec` can run several commands (**seen**). In the files checked, 123 of 192 such
+programs never mention `tools` at all, for a reason not known; the public 0.179.0 source does not
+explain it. Where one holds a `cmd: '…'`, that command is shown while it runs; otherwise the call shows
+as `Shell` with no summary. The finished items that follow say what ran, and carry ids of their own
+that do not match the call's (**seen**). So some calls get their name and summary only when they end.
+
+### Does a thread's file hold only its own records?
+
+No. It can start with records copied from its parent (**seen**).
+`session_meta.subagent_history_start_ordinal` says where the thread's own records begin, and the copied
+token total is inside the thread's figures, so it is subtracted. In the files checked, only guardian
+helper threads had copied history (6 of 11); none of the 7 spawned threads did.
+
+### How does Codex decide that a hook is trusted?
+
+By position (**source**, tag `rust-v0.179.0`): the file, the event, the group's index and the
+handler's index, with a hash of the entry. So moving another tool's entry would silently untrust it.
+The installer edits its own entries where they stand and never reorders the file. Whether a hook is
+trusted cannot be read from the file; only an event arriving shows it. Also from the source: a
+`hooks.json` with any top-level key other than `hooks` and `description` is ignored as a whole, and
+there is no HTTP hook type.
+
+### What runs a hook's command on Windows?
+
+The session's shell, `powershell -NoProfile -Command` or `cmd /C` (**source**). A quoted program path
+followed by a quoted argument is a syntax error in PowerShell, so the installed line is
+`cmd.exe /d /c call "<node>" "<forwarder>" --app codex`, which both read the same way. A path holding
+characters such as `%` or `$` would still break it, and the installer refuses one.
+
+### Not verified
+
+Codex's hooks running inside Codex and its trust step; session files from a terminal, an editor
+extension or `codex exec`; anything on macOS or Linux.

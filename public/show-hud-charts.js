@@ -310,7 +310,7 @@ function timeline() {
   const steps = [];   // [x, agents] of the spawns already played
   return {
     reset() { total = undefined; scale = {}; flashAt = -Infinity; },
-    stamp: hud => `${hud.spawns.map(s => `${s.count}:${s.total}`).join()}|${step(played(hud))}|${hud.agents.length}`,
+    stamp: hud => `${hud.spawns.map(s => `${s.count}:${s.total}`).join()}|${step(played(hud))}|${hud.agents.length}|${hud.marks?.length}`,
     // the clock; and in live the earlier spawns drift as the axis grows under them
     tick: hud => `${Math.floor((hud.now - hud.span.start) / 1000)}|${hud.spawns.map(s => step(s.t)).join()}`,
     draw(ctx, hud, r) {
@@ -386,6 +386,21 @@ function timeline() {
         taken = mid + half;
         write(ctx, text, mid, y - mark * 0.9, mono(size, 600), T.text, 'center');
       }
+      // a replay knows its whole run: where it waited and where something failed, faint until it gets there.
+      // The launches are the ticks and steps above.
+      const sign = Math.max(8, 15 * hud.u);
+      for (const m of hud.marks ?? []) {
+        if (m.type === 'launch') continue;
+        const x = left + clamp(m.t) * wide, past = m.t <= progress + 1e-6;
+        const y = Math.max(top + sign * 0.7, axis - high * 0.5), color = statusColor(m.type);
+        hairline(ctx, x, y + sign * 0.8, x, axis, color, past ? 0.8 : 0.35, Math.max(1, 1.5 * hud.u));
+        ctx.globalAlpha = past ? 1 : 0.5;
+        const at = clamp(x, r.x + sign * 0.7, r.x + r.w - sign * 0.7);
+        ctx.fillStyle = T.panel;
+        ctx.fillRect(at - sign * 0.75, y - sign * 0.75, sign * 1.5, sign * 1.5);
+        T.glyph(ctx, m.type, at, y, sign);
+        ctx.globalAlpha = 1;
+      }
       playhead(ctx, hud, nowX, top, axis + 6, T.text);
     },
   };
@@ -454,10 +469,17 @@ function toolMix() {
 
 /* ---------- roster: a table of agents, and every agent's runtime as a bar ---------- */
 
-// a square for an agent, a hollow diamond for a workflow, which only groups them; in its own colour
+// how long ago something was last heard: '4s ago', or without the word
+function agoText(seconds, word) {
+  const s = Math.floor(seconds);
+  const text = s < 60 ? s + 's' : s < 3600 ? Math.floor(s / 60) + 'm' : s < 86400 ? Math.floor(s / 3600) + 'h' : Math.floor(s / 86400) + 'd';
+  return word ? text + ' ago' : text;
+}
+
+// the mark of its tool for an agent, a hollow diamond for a workflow, which only groups them
 function swatch(ctx, a, x, y, size) {
   const color = T.agentColor(a.tag);
-  if (a.kind !== 'workflow') return box(ctx, x - size / 2, y - size / 2, size, size, color);
+  if (a.kind !== 'workflow') return T.mark(ctx, a.app, x, y, size);
   ctx.strokeStyle = color;
   ctx.lineWidth = Math.max(1, size * 0.18);
   ctx.beginPath();
@@ -474,13 +496,14 @@ function roster() {
   const pageAt = time => (pages > 1 ? Math.floor((time - pageFrom) / PAGE_SECONDS) % pages : 0);
 
   // CORE, the waiting and the failed always stay; the others take turns in the rows left over
-  function choose(agents, slots, time) {
+  function choose(agents, slots, time, pinned) {
     const n = agents.length;
     if (chosen.length < n) chosen = new Uint8Array(n * 2);
     chosen.fill(0);
     let used = 0;
     const take = i => { if (used < slots && !chosen[i]) { chosen[i] = 1; used++; } };
     if (n) take(0);
+    if (pinned) take(agents.indexOf(pinned));
     for (let i = 1; i < n; i++) if (agents[i].status === 'waiting') take(i);
     for (let i = 1; i < n; i++) if (agents[i].status === 'failed') take(i);
     const free = slots - used, others = n - used;
@@ -517,22 +540,26 @@ function roster() {
     const names = agents.some(a => a.name);
     let longest = 0, tagW = 4;
     for (const a of agents) { longest = Math.max(longest, a.elapsed); tagW = Math.max(tagW, a.tag.length); }
-    const dotW = cw * 1.6;
+    const dotW = cw * 2.25;   // its own colour as a bar, then its tool's mark
     let spare = Math.floor((wide - dotW) / cw) - tagW;
     const give = need => { if (spare < need + 1) return 0; spare -= need + 1; return need; };
     let stateW = give(8);   // a glyph and a word or a tool name
     const tokensW = stateW ? give(6) : 0;
     const timeW = tokensW ? give(longest >= 3600 ? 7 : 5) : 0;
     let modelW = timeW ? give(6) : 0;
+    if (modelW && spare > 1) { stateW++; spare--; }   // room for WORKING in full
+    // the time since it was last heard, beside its runtime
+    const quietW = modelW ? give(7) || give(3) : 0;
     if (stateW) { const more = Math.min(4, spare); stateW += more; spare -= more; }
     if (modelW) { const more = Math.min(names ? 30 : 5, spare); modelW += more; spare -= more; }
-    const fields = [modelW, timeW, tokensW, stateW].filter(Boolean).length;
+    const fields = [modelW, timeW, quietW, tokensW, stateW].filter(Boolean).length;
     const gap = cw * (1 + (fields ? Math.min(3, spare / fields) : 0));
 
     // positions within a row, left to right
     let x = dotW + tagW * cw + gap;
     const xModel = x; if (modelW) x += modelW * cw + gap;
     const xTime = x + timeW * cw; if (timeW) x += timeW * cw + gap;
+    const xQuiet = x + quietW * cw; if (quietW) x += quietW * cw + gap;
     const xTokens = x + tokensW * cw; if (tokensW) x += tokensW * cw + gap;
     const xState = x, xWord = x + cw * 1.7, wordW = stateW - 2;
 
@@ -560,7 +587,8 @@ function roster() {
       }
       if (tokensW) cell(m.tokensAt, tokensW, xTokens - tokensW * cw, T.copper);
 
-      swatch(ctx, a, x0 + cw * 0.65, y, cw * 0.85);
+      box(ctx, x0 + cw * 0.2, y - size * 0.42, Math.max(2, cw * 0.36), size * 0.84, T.agentColor(a.tag));
+      swatch(ctx, a, x0 + cw * 1.4, y, cw * 1.02);
       const dim = a.status === 'done' ? 0.8 : 1;
       write(ctx, a.tag, x0 + dotW, y, flow ? font : bold, flow ? T.text2 : T.text);
       if (modelW) {
@@ -570,6 +598,10 @@ function roster() {
         write(ctx, clip(text, modelW), x0 + xModel, y, font, T.text2, 'left', dim, modelW * cw);
       }
       if (timeW) write(ctx, clockText(a.elapsed), x0 + xTime, y, font, T.silver, 'right', dim);
+      // a minute of silence from one that should be busy is worth reading; before that it is only texture
+      if (quietW && a.quiet != null) {
+        write(ctx, agoText(a.quiet, quietW > 4), x0 + xQuiet, y, font, a.quiet >= 60 && a.status !== 'idle' ? T.text : T.text3, 'right');
+      }
       if (tokensW) write(ctx, a.tokens ? compact(a.tokens) : '—', x0 + xTokens, y, font, a.tokens ? T.copper : T.text3, 'right');
       if (!stateW) {
         // no room for the column: the glyph alone, against the right edge
@@ -599,7 +631,7 @@ function roster() {
     const tagged = pitch >= 10;
     const size = clamp(pitch * 0.75, 9, px(hud, 16)), cw = charWidth(ctx, size);
     const gutter = cw * 2, each = (wide - gutter * (columns - 1)) / columns;
-    const tagW = tagged ? cw * 6 : 0, timed = tagged && each >= cw * 22, timeW = timed ? cw * 8 : 0;
+    const tagW = tagged ? cw * 7.2 : 0, timed = tagged && each >= cw * 22, timeW = timed ? cw * 8 : 0;
     const length = each - tagW - timeW, thick = clamp(pitch * 0.5, 1.5, 14 * hud.u + 2);
     ctx.textBaseline = 'middle';
     for (let i = 0; i < n; i++) {
@@ -608,7 +640,8 @@ function roster() {
       const run = Math.max(2, length * clamp(a.elapsed / longest));
       if (tagged) {
         T.glyph(ctx, a.status, x + cw * 0.5, y, Math.min(cw * 0.95, pitch * 0.6));
-        write(ctx, a.tag, x + cw * 1.5, y, mono(size), flow ? T.text2 : T.text);
+        swatch(ctx, a, x + cw * 1.95, y, Math.min(cw * 0.95, pitch * 0.55));
+        write(ctx, a.tag, x + cw * 2.7, y, mono(size), flow ? T.text2 : T.text);
       }
       box(ctx, x + tagW, y - 0.5, length, 1, T.grid);
       if (flow) {
@@ -624,10 +657,10 @@ function roster() {
 
   return {
     reset() { seen = new WeakMap(); primed = false; pageFrom = undefined; pages = 1; },
-    stamp: hud => hud.agents.map(a => `${a.tag},${a.status},${a.tool},${a.tokens},${a.model},${a.name},${a.kind}`).join(';')
-      + `|${hud.focus?.tag ?? ''}`,
-    // the runtimes, to the second, and the page being shown
-    tick: hud => `${pageFrom === undefined ? 0 : pageAt(hud.time)}|${hud.agents.map(a => Math.floor(a.elapsed)).join()}`,
+    stamp: hud => hud.agents.map(a => `${a.tag},${a.status},${a.tool},${a.tokens},${a.model},${a.name},${a.kind},${a.app}`).join(';')
+      + `|${hud.focus?.tag ?? ''}|${hud.pinned?.tag ?? ''}`,
+    // the runtimes and the silences, to the second, and the page being shown
+    tick: hud => `${pageFrom === undefined ? 0 : pageAt(hud.time)}|${hud.agents.map(a => `${Math.floor(a.elapsed)} ${a.quiet == null ? '' : agoText(a.quiet)}`).join()}`,
     draw(ctx, hud, r) {
       const agents = hud.agents, n = agents.length, u = hud.u;
       pageFrom ??= hud.time;
@@ -652,7 +685,7 @@ function roster() {
         tableH = Math.max(high - need - 8 * u, high * 0.55);
       }
       const slots = Math.min(n, Math.floor(tableH / rowH));
-      choose(agents, slots, hud.time);
+      choose(agents, slots, hud.time, hud.pinned);
       table(ctx, hud, left, top, tableW, size, rowH);
       primed = true;
 

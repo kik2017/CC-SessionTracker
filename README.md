@@ -1,35 +1,35 @@
 # cc-dashboard
 
-See your Claude Code sessions, subagents and workflows in a live tree on your own computer.
+Follow Claude Code and Codex sessions, subagents and workflows live on your computer.
 
 `CC-SessionTracker` is the repository name. The program and command are called `cc-dashboard`.
 
-This is an unofficial fan project, not affiliated with or endorsed by Anthropic.
+This is an unofficial fan project, not affiliated with or endorsed by Anthropic or OpenAI.
 
-[Quick start](#quick-start) · [Privacy and safety](#privacy-and-safety) · [Platforms and known limits](#platforms-and-known-limits) · [Removing everything](#removing-everything)
+[Quick start](#quick-start) · [What works with what](#what-works-with-what) · [Privacy and safety](#privacy-and-safety) · [Platforms and known limits](#platforms-and-known-limits) · [Removing everything](#removing-everything)
 
 ![The Show tab in Wide: a glowing brain in the middle, surrounded by an event stream, agent roster, charts and three 3D charts](docs/show-wide.jpg)
 
 <details>
 <summary>See the live session tree and the vertical layout for clips</summary>
 
-![The Live tab: a tree of sessions, subagents and a workflow, with one failed and one waiting for input](docs/live-tree.jpg)
+![The Live tab: a Claude Code session with its subagents, a workflow and a Codex thread it started, with one subagent failed and one waiting for input](docs/live-tree.jpg)
 
 <img src="docs/show-portrait.jpg" alt="The Show tab in Portrait, for vertical clips" width="420">
 
 </details>
 
-All names in these screenshots are made up.
+These and the screenshots below show the built-in sample run. All names in them are made up.
 
 ## Quick start
 
-Already using Claude Code? The portable download includes Node.js and everything
-the dashboard needs. There's nothing else to install.
+Already using Claude Code or Codex? The portable download includes Node.js and
+everything the dashboard needs. There's nothing else to install.
 
-**Before you start:** `hooks install` backs up your Claude Code settings and adds
+**Before you start:** connecting Claude Code backs up your settings and adds
 hooks that send session events to the dashboard on this computer. The dashboard
 keeps a local event log and has no password. Other users on the same computer
-can read the page and post made-up events to it.
+can read the page, post made-up events to it, and do what its Connect buttons do.
 [Read about privacy and safety](#privacy-and-safety).
 
 **[Download the latest release](https://github.com/kik2017/CC-SessionTracker/releases/latest)**
@@ -81,12 +81,6 @@ Keep the unpacked folder where you want it to stay. The hooks remember its locat
 
 Unzip the download and open PowerShell inside the unpacked folder.
 
-**First time only**, install the hooks:
-
-```powershell
-.\cc-dashboard.cmd hooks install
-```
-
 **Start the dashboard:**
 
 ```powershell
@@ -101,12 +95,11 @@ The Windows ARM64 package was built but has never been run.
 ### macOS and Linux
 
 Open a terminal in the folder containing the download. Run these commands
-to unpack it, install the hooks and start the dashboard:
+to unpack it and start the dashboard:
 
 ```sh
 tar -xzf cc-dashboard-*.tar.gz
 cd cc-dashboard-*/
-./cc-dashboard hooks install
 ./cc-dashboard --open
 ```
 
@@ -126,8 +119,8 @@ a Mac they were downloaded to.
 Ubuntu or Fedora. On Alpine, use your own Node.js with one of the
 [other installation methods](#other-ways-to-install).
 
-**Testing:** Only Windows has been tried with real Claude Code sessions.
-See [Platforms and known limits](#platforms-and-known-limits).
+**Testing:** Only Windows has been tried with real sessions.
+See [What works with what](#what-works-with-what).
 
 ---
 
@@ -135,22 +128,79 @@ See [Platforms and known limits](#platforms-and-known-limits).
 [http://127.0.0.1:58431](http://127.0.0.1:58431) on the same computer.
 The `--open` browser launch hasn't been verified.
 
-**See your first session.** Do something in Claude Code. Sessions appear
-at their next event, even if they were already open.
+### The first run
+
+The page opens a welcome screen with two buttons.
+
+<img src="docs/welcome.jpg" alt="The welcome screen: See which AI session needs you, with the buttons Explore a sample run and Connect my tools" width="640">
+
+- **`Explore a sample run`** shows a made-up run that comes with the program, so you can see every
+  view before connecting anything. A `Sample data · Exit sample` badge stays on screen until you
+  leave it, and `Take the tour` offers a five-step tour.
+- **`Connect my tools`** shows which of Claude Code and Codex it found. Connect either one, or both.
+  - **Claude Code:** `See exactly what changes` shows the file and the exact lines.
+    `Back up and connect` backs the file up and adds the hooks.
+  - **Codex:** `Start tracking Codex` turns on reading of Codex's own session files and changes
+    nothing of Codex's. Approval alerts are a separate, optional step: `Enable approval alerts` adds
+    hooks to `~/.codex/hooks.json`, and then you choose Trust in Codex (`/hooks` in the terminal,
+    Settings > Hooks in the app).
+
+You can come back to this from the `?` button, under `Setup`. The welcome screen does not appear by
+itself once you have closed it, or if the event log already holds a session, for example after
+upgrading from 0.1.
+
+<details>
+<summary>See a step of the tour</summary>
+
+<img src="docs/tour.jpg" alt="Step 1 of 5 of the tour, Follow a session across tools: the name column of the live tree is lit, where Claude starts a Codex session" width="640">
+
+</details>
+
+### Or connect from the command line
+
+The command line does the same. On Windows:
+
+```powershell
+.\cc-dashboard.cmd hooks install
+```
+
+```powershell
+.\cc-dashboard.cmd hooks install --tool codex
+```
+
+On macOS and Linux:
+
+```sh
+./cc-dashboard hooks install
+./cc-dashboard hooks install --tool codex
+```
+
+The first line connects Claude Code. The second adds Codex's approval alerts only: with just that, a
+Codex session shows up when it asks for permission and little else. To follow Codex sessions, turn
+tracking on in `Setup` or set `CCDASH_CODEX=1`.
+
+---
+
+**See your first session.** Do something in Claude Code or Codex. A Claude Code session appears at
+its next event, even if it was already open. Codex sessions active in the last 12 hours appear a
+few seconds after tracking is turned on, if they began in the last 30 days.
 
 **Want the screen in the screenshot?** Open **Show**, choose a session
 tree and select **Brain with dendrites**, **Jarvis** and **Wide**.
 Choose **Portrait** for a vertical clip.
 
-Keep the dashboard running while you work. Press Ctrl+C to stop it.
-Events that happen while it's stopped are lost.
+Keep the dashboard running while you work. Press Ctrl+C to stop it. Claude Code events that happen
+while it's stopped are lost.
 
 ## What you get
 
 - **Live session tree.** See which session started which subagent,
   workflow or child session, and what each one is doing.
+- **Claude Code and Codex together.** Each row is marked with its tool. A Codex
+  thread that Claude Code started is placed under its caller, marked `inferred`.
 - **Waiting and failures.** Spot work that needs your input or has failed.
   Turn on browser notifications to be told about a wait that lasts two seconds.
+  For Codex this needs its optional [approval alerts](#codex).
 - **Token counts.** See usage for individual sessions and agents, plus
   totals for everything beneath them. A `~` marks an estimate.
 - **History and replay.** Revisit a past run, or replay it on the Show tab
@@ -159,56 +209,129 @@ Events that happen while it's stopped are lost.
   or Portrait. Show hides session names, prompts, paths and commands
   by default. Use the built-in export buttons to capture only the display.
 
+## What works with what
+
+**Seen** means observed on a real Windows machine. **Docs** and **source** mean that we read it in
+the tool's documentation or source code and have not seen it happen.
+
+| Where it runs | What is shown | Waiting alerts | How we know |
+|---|---|---|---|
+| Claude Code: desktop app | tree, tools, tokens | yes | seen, Claude Code 2.1.355 |
+| Claude Code: terminal | tree, tools, tokens | yes | docs: your user hooks run there |
+| Claude Code: `claude -p` | tree, tools, tokens; nothing with `--bare` | if it asks | docs: your user hooks load, except with `--bare` |
+| Claude Code: VS Code and JetBrains | tree, tools, tokens | yes | docs: hooks run in IDE extensions; neither was tried |
+| Claude Code: Agent SDK | tree, tools, tokens, if the program loads your user settings (the default) | if it asks | docs |
+| Codex: desktop app | tree, tools, tokens | with approval alerts | session files seen; alerts from source |
+| Codex: started by Claude Code's Codex plugin | tree under its caller, tools, tokens | with approval alerts | session files seen; alerts from source |
+| Codex: terminal | tree, tools, tokens | with approval alerts | source |
+| Codex: editor extension | tree, tools, tokens | with approval alerts | source |
+| Codex: `codex exec` | tree, tools, tokens | with approval alerts | source |
+
+**Not visible:** cloud sessions of either tool, Codex cloud tasks and ChatGPT conversations.
+
+"Session files seen" is about the files: the Codex reader was written from the structure of real ones
+and is tested on made-up ones. **Codex's approval alerts have not been tried inside Codex.**
+
+### Codex
+
+- **Read from its own files.** Once you turn tracking on, in `Setup` or with `CCDASH_CODEX=1`, the
+  dashboard reads the session files Codex keeps in `~/.codex` (or `CODEX_HOME`). It only reads them.
+- **What appears.** A thread active in the last 12 hours is shown with its whole history. One that was
+  quiet for longer appears when it is picked up again, with its original start time and only its new
+  turns; if Codex gave it no title, it is named by its first new prompt.
+- **Long-running threads are found** without hooks: one that began up to 30 days ago appears within
+  about a minute of becoming active. One that began earlier is found only if the dashboard already
+  knows it or an approval alert hook names it.
+- **Waiting for your permission needs the hooks.** Codex does not write approval requests to its
+  files. Without approval alerts a Codex session never shows as waiting, and nothing is guessed from
+  silence. Codex asks you to trust new or changed hooks once: `/hooks` in the terminal,
+  Settings > Hooks in the app.
+- **A top-level Codex session never shows as finished,** because Codex writes no end record. It shows
+  as idle after each turn. Uncheck **Show idle** to hide it. It leaves the Live tab after 12 quiet
+  hours.
+- **`Last used`, not a current tool.** The files do not reliably say that a call is still running. A
+  command shows while it runs when the dashboard can read it from the call; otherwise the row says
+  `Shell` until the call ends and its name and summary appear.
+- **Spawned threads are subagents.** Codex's own background threads, such as approval review, get no
+  row; their tokens are added to the parent's figure.
+- **Started by Claude Code.** A thread from the Codex plugin is placed under the Claude Code session
+  or agent that ran a command containing `codex` in the 30 seconds before, in the same folder. This is
+  a guess and is marked `inferred`. With no such command it shows as its own tree.
+
 ## Privacy and safety
 
 - **This computer only.** The server listens on `127.0.0.1`, refuses requests made under any other
   host name, and ignores hook posts that come from a web page. It sends nothing anywhere.
 - **No password.** Anyone who can open `127.0.0.1` on this computer, including other user accounts on
   a shared machine, can read the page and could post made-up events to it.
+- **The Connect buttons change files.** They go through a guarded address, `/api/setup`. A change is
+  accepted only under the dashboard's own host name, from its own page, with a token made anew at
+  every start. This stops a web page in your browser from changing anything. **It does not stop
+  another program on this computer,** or another user account on a shared one, which can ask for the
+  token and send the same request. It can only do what the buttons do: add or remove the dashboard's
+  own hooks, or turn Codex tracking on or off. It cannot choose a file or a command. With tracking on,
+  it can then read the page.
 - **The log and the page hold parts of your work:** commands, file paths, the first line of each
-  prompt and error messages. **Secrets can still appear in the log.** A short secret typed directly
-  into a command may escape the filter.
-- **What the hooks send.** Claude Code posts the whole hook payload, including tool inputs, to port
-  58431 on this computer. The dashboard cuts it down before keeping anything. While the dashboard is
-  stopped, the payloads go nowhere, unless some other program is listening on that port.
-- **Hooks never approve or reject an action.** A frozen dashboard can still delay each step by up to
-  2 seconds, the hook's time limit. Claude Code treats an unreachable or failing HTTP hook as
-  non-blocking, the server answers before it reads the event, and the `SessionStart` hook runs in the
-  background and always exits successfully. With the dashboard stopped, sessions run as before.
-- **Which files it opens for token counts.** The hook messages name each transcript file. The
+  prompt, session titles and error messages. **Secrets can still appear in the log.** A short secret
+  typed directly into a command may escape the filter.
+- **What the hooks send.** Claude Code and Codex pass the whole hook payload, including tool inputs,
+  to port 58431 on this computer. The dashboard cuts it down before keeping anything. While the
+  dashboard is stopped, the payloads go nowhere, unless some other program is listening on that port.
+- **Hooks never approve or reject an action.** A frozen dashboard can still delay each step of Claude
+  Code by up to 2 seconds, the hook's time limit. Claude Code treats an unreachable or failing HTTP
+  hook as non-blocking, the server answers before it reads the event, and the `SessionStart` hook runs
+  in the background and always exits successfully. Codex's hooks are set to run in the background,
+  print nothing, always exit successfully and give up after 2 seconds. With the dashboard stopped,
+  sessions run as before.
+- **Which files it opens.** For Claude Code, the hook messages name each transcript file. The
   dashboard opens one only inside the Claude Code folder, or a folder you name in
   `CCDASH_TRANSCRIPT_ROOTS`, and never a network (`\\computer\share`) or device path. So a made-up
-  post cannot make it contact another computer through such a path.
-- **Look before you share a screenshot.** The page shows session names, commands and file paths.
-  Use the [Show tab](#show--screenshots-and-clips) for pictures to post.
+  post cannot make it contact another computer through such a path. It also reads
+  [two kinds of file](#what-depends-on-undocumented-behaviour) that Claude Code and its desktop app
+  keep about sessions. For Codex, and only with tracking on, it reads the session files
+  (`sessions/…/rollout-*.jsonl`) and `session_index.jsonl` in Codex's folder.
+- **Look before you share a screenshot.** The page shows session names, commands and file paths, and
+  `Setup` shows full folder paths, which include your user name. Use the
+  [Show tab](#show--screenshots-and-clips) for pictures to post.
 
 ### What installation changes
 
-`hooks install` changes one file: your user-level Claude Code settings, `~/.claude/settings.json`
-(`%USERPROFILE%\.claude\settings.json` on Windows), or `settings.json` in the folder named by
-`CLAUDE_CONFIG_DIR` if you have set that.
+Connecting, from the page or with `hooks install`, changes your tool's own settings:
 
-- **Preview first if you like.** `hooks show` prints exactly what would be added and changes nothing.
-- **A backup is made first**, next to the file, named `settings.json.bak-ccdash-<date and time>`.
-- The dashboard adds 16 hooks, one for each Claude Code event it listens for. Hooks you or other
-  tools already have are left as they are.
+| What you do | File changed |
+|---|---|
+| Connect Claude Code (`hooks install`) | `~/.claude/settings.json` (`%USERPROFILE%\.claude\settings.json` on Windows), or `settings.json` in the folder named by `CLAUDE_CONFIG_DIR` |
+| Enable Codex approval alerts (`hooks install --tool codex`) | `~/.codex/hooks.json` (`%USERPROFILE%\.codex\hooks.json` on Windows), or `hooks.json` in the folder named by `CODEX_HOME` |
+
+Turning Codex tracking on changes neither: it is noted in the dashboard's own `config.json`.
+
+- **Preview first if you like.** `hooks show` (add `--tool codex` for Codex) prints what would be
+  added and changes nothing. So does `See exactly what changes` on the page.
+- **A backup is made first** of a file that exists, next to it, with `.bak-ccdash-<date and time>`
+  added to its name.
+- The dashboard adds 16 hooks to Claude Code, one for each event it listens for, and 3 to Codex.
+  Hooks you or other tools already have are left as they are. Codex remembers which hooks you trust by
+  their place in the file, so the dashboard does not move other tools' entries.
 - The file is written back as formatted JSON with your indentation and line endings, so a list you had
   written on one line may be spread over several.
 - The file is replaced whole or not at all: a new copy is written beside it and then takes its place,
   so a full disk or a crash leaves the old file.
-- **To undo it,** run `hooks remove`. It takes out only the dashboard's entries. If nothing else in
-  the file changed since the install, it puts the earlier file back byte for byte. If you changed
-  something, for example added a `model` setting, your change stays. If the install created the file
-  and you added nothing to it, it is deleted.
-- **Run `hooks install` again after moving or upgrading the dashboard or changing your Node.js
-  installation** (a Homebrew upgrade, an `nvm` switch). The `SessionStart` entry holds both paths.
-  Installing again replaces the old entry, as long as the old folder's name started with
-  `cc-dashboard`.
+- **To undo it,** run `hooks remove`, or `hooks remove --tool codex`; on the page, `Disconnect` or
+  `Turn off approval alerts`. Only the dashboard's entries are taken out. If nothing else in the file
+  changed since the install, the earlier file is put back byte for byte. If you changed something,
+  for example added a `model` setting, your change stays. If the install created the file and you
+  added nothing to it, it is deleted. If another tool added Codex hooks after ours, removing ours
+  leaves an empty entry behind, so that theirs keeps its place.
+- **Connect again after moving or upgrading the dashboard or changing your Node.js installation**
+  (a Homebrew upgrade, an `nvm` switch): the hooks that run a command hold both paths. Installing again
+  replaces the old entry, as long as the old folder's name started with `cc-dashboard`. Codex will ask
+  you to trust the changed entry again.
 
 <details>
-<summary>The 16 events and what each entry looks like</summary>
+<summary>The events and what each entry looks like</summary>
 
-`SessionStart` cannot be an HTTP hook, so its entry is a command that runs in the background:
+**Claude Code.** `SessionStart` cannot be an HTTP hook, so its entry is a command that runs in the
+background:
 
 ```json
 { "hooks": [ {
@@ -228,13 +351,31 @@ For `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `Perm
 { "hooks": [ { "type": "http", "url": "http://127.0.0.1:58431/hook", "timeout": 2 } ] }
 ```
 
+**Codex.** The same command entry for `PermissionRequest`, `SessionStart` and `Stop`. Codex takes one
+command line, which on Windows is:
+
+```json
+{ "hooks": [ {
+  "type": "command",
+  "command": "cmd.exe /d /c call \"<full path of node.exe>\" \"<full path of hook-forward.mjs>\" --app codex",
+  "async": true,
+  "timeout": 5
+} ] }
+```
+
+On macOS and Linux it is `'<node>' '<hook-forward.mjs>' --app codex`. Only `PermissionRequest` changes
+what is shown; `Stop` also ends a wait, and `SessionStart` and `Stop` make the dashboard read that
+session's file at once.
+
 </details>
 
 ### What is stored
 
-The dashboard writes one file of its own about your sessions, the event log `events.jsonl`. It holds:
+The dashboard writes two files of its own: `config.json`, which holds only whether Codex tracking is
+on and whether you have closed the welcome screen, and the event log `events.jsonl`. For Claude Code
+the log holds:
 
-- **For every event:** the time and kind of event, session and agent ids, agent type, prompt id,
+- **For every event:** the time and kind of event, where the session runs, session and agent ids, agent type, prompt id,
   working folder, transcript file paths, model, effort, permission mode and session title; how a
   session started or ended; and the ids, types and status of background tasks.
 - **For a tool call:** the tool's name, the call's id, how long it took, and a summary of at most
@@ -255,6 +396,21 @@ The dashboard writes one file of its own about your sessions, the event log `eve
 
 Nothing else from a tool's result is kept, and nothing of Claude's replies.
 
+For Codex, with tracking on or approval alerts added, it holds:
+
+- **For a thread:** its id and its parent's, working folder, where it runs, nickname, title (at most
+  120 characters), each turn's start and end with model and effort, and token totals.
+- **For a prompt:** its first line, at most 120 characters.
+- **For a tool call:** the tool's name, the call's id, how long it took, and one line of at most 100
+  characters: the first line of a shell command, or the paths a patch changed. MCP and other tools get
+  no summary.
+- **For a failure:** `exit code` and the number for a command, or up to 160 characters of the error
+  of a failed turn.
+- **From a hook:** also the permission mode.
+
+Never command output, diffs, file contents, the script Codex writes to run its tools, or Codex's
+messages or reasoning. Turning tracking off keeps what is already in the log.
+
 **Redaction.** Before text is stored, the dashboard replaces these with `[redacted]`:
 
 - values written as `name=value` or `name: value` where the name contains password, secret, token,
@@ -272,7 +428,8 @@ Nothing else from a tool's result is kept, and nothing of Claude's replies.
 a value after a flag that looks like a file path or a variable, and a secret mentioned in ordinary
 words in a prompt. Ids, folder paths and model names are stored as they arrive.
 
-**Where it is.** The server checks these locations in order and prints the one it uses at startup:
+**Where they are.** Both are in one folder. The server checks these locations in order and prints the
+one it uses at startup:
 
 1. the folder named by `CCDASH_DATA`
 2. `data/` next to `server.mjs`, if an `events.jsonl` is already there
@@ -284,28 +441,46 @@ start fresh, stop the server and delete `events.jsonl`.
 
 ## Using the dashboard
 
+The `?` button in the header holds `Setup` and `Take the tour`. The tour walks through five steps on
+the sample run and only starts when you ask.
+
 ### Live
 
 - Every root session active in the last 12 hours, with everything it spawned beneath it.
-- Each row has name, kind, status, current tool, model and effort, elapsed time, the node's own
-  tokens, and the total for its whole subtree.
-- **Needs input:** the row turns amber, its ancestors get a "waiting below" badge, a banner appears
-  at the top, the tab title shows a count, and a notification fires if the wait lasts two seconds.
-  Click **Enable notifications** on the page once, in the browser you keep it open in.
+- **Which tool:** a copper circle marks Claude Code and an ice rounded square marks Codex.
+- **How it was started:** a top session, and a Codex session shown under a Claude Code one, also says
+  `Terminal`, `Desktop app`, `VS Code`, `JetBrains`, `SDK`, `exec` or `started from Claude`, where that
+  is known. The tooltip and the drawer's `Runs in` name the tool as well.
+- With both tools on screen, **All**, **Claude** and **Codex** filter the tree. A parent of a row you
+  filtered for stays, dimmed.
+- A `no approval alerts` note appears when Codex rows are on screen and alerts are not set up. Click
+  it to set them up.
+- Each row has name, kind, status, current tool (marked `Last used` for Codex), model and effort,
+  elapsed time, the node's own tokens, and the total for its whole subtree.
+- **Needs input:** the row turns amber and the rows above it get a `↓ 1 waiting` badge. A banner at
+  the top names the session, and the one it is under if it was spawned. Its `View session` button
+  opens that row and its drawer, which says where to answer. The tab title shows a count, and a
+  notification fires if the wait lasts two seconds. Click **Enable notifications** on the page once,
+  in the browser you keep it open in.
+- A working row that has been silent for 10 minutes says `no activity for` and how long.
 - **Click a row** for its recent events, token breakdown, and the path to its transcript.
-- Uncheck **Show finished** to hide completed work. Failed items stay visible.
+- Uncheck **Show finished** to hide completed work, or **Show idle** to hide idle rows. Failed items
+  stay visible.
 
 ### History and token counts
 
 - **History** lists runs. A run begins when a top-level session starts other work. It closes once
   that session and everything under it have been quiet for 90 seconds. Open a run to see its final
   tree.
+- A fan-out that happened before the dashboard read it, such as Codex history picked up when you turn
+  tracking on, makes an odd run: it starts at the time of reading and is very short, though its rows
+  show their real times.
 - A `~` in front of a token figure means it is an estimate: the node is still running, or the figure
   is a root session's share of a past run (cut by time), or a transcript line could not be read.
 - Token figures are input + output + cache writes + cache reads, so cache reads dominate. The drawer
   shows the four parts separately.
 
-The dashboard only shows what happens while it is running.
+For Claude Code, the dashboard only shows what happens while it is running.
 
 ### Show — screenshots and clips
 
@@ -317,17 +492,32 @@ A third tab made for screenshots and short clips to post. It draws one tree at a
   **Jarvis** (the default) surrounds the animation with live statistics and charts. **Clean** shows
   only the animation and a headline.
 - **Frame:** Wide, or Portrait for a vertical 9:16 clip.
+- **Tools:** each node's core is a copper circle (Claude Code) or an ice rounded square (Codex), and
+  the ring round it shows the status. In Jarvis, when both tools are present, a key at the top counts
+  the nodes of each, and clicking the token counter adds a line with tokens per tool.
+- **Pin a node:** click it to hold the view on it and filter the event panels to it. Click again or
+  press Escape to release.
+- **Waiting strip:** in Jarvis, on a live tree, a strip above the picture lists what is waiting for
+  you and for how long, such as `Claude · session 1 · A-02 · 28s`, with the real name in place of the
+  tag when **Show names** is ticked. Point at one to light its node; click it to go to it on the Live
+  tab. The strip is not part of saved images or clips.
+- **Replay marks:** failures, agent launches and waits still open are marked on the timeline. The left
+  and right arrow keys jump between them.
+- **Gear:** the power setting is behind the gear button.
 - **Save image** downloads a PNG; **Record clip** downloads a WebM video. Both capture the display
   only. X and Instagram generally want MP4, so convert the clip before posting.
 - **Show hides names, prompts, paths and commands by default.** Tool names, counts, token usage and
   elapsed time remain visible. **Show names** adds real names and is off again on every page load.
+- **A small credit line** is drawn inside the picture, so it is in saved images, clips and full screen.
+  The Live and History tabs and the welcome screen carry it at their foot.
 - **Avoid recording the whole browser window or screen.** The other tabs, their banner and desktop
   notifications show real session names. Use **Save image**, **Record clip** or full screen.
 
 <details>
 <summary>The Jarvis instruments</summary>
 
-A scrolling event stream, a second feed of node snapshots, an agent roster with runtime bars, tool
+A scrolling event stream, a second feed of node snapshots, an agent roster with runtime bars and the
+time since each agent's last activity, tool
 call counts, tokens per minute, events per second, a spawn timeline, a status ring, a depth chart,
 targeting rings and a callout card that pins itself to a failed or waiting agent.
 
@@ -348,8 +538,9 @@ so it is left out of the agent counts.
 
 The centrepiece and structure are ice blue, everything about tokens is copper, events and tools are
 violet, time is silver. Status has its own colours and a glyph (working lime diamond, waiting yellow
-bars, done green check, failed red cross, idle grey ring). Each agent keeps one colour of its own in
-the roster, the logs, the 3D charts and at its node.
+bars, done green check, failed red cross, idle grey ring). On a node, the core shows which tool it
+belongs to and the ring round it carries the status. Each agent keeps one colour of its own in the
+roster, the logs and the 3D charts.
 
 </details>
 
@@ -358,25 +549,30 @@ the roster, the logs, the 3D charts and at its node.
 
 Panels are repainted only when their data changes. Lite halves the centrepiece's frame rate, lowers
 the pixel density and stops the 3D charts turning; Auto measures the real drawing time and switches
-by itself. The measured time and frame rate are shown beside the switch. Saved images and clips are
+by itself. The switch is behind the gear button, with the measured time and frame rate. Saved images and clips are
 always made at full quality.
 
 </details>
 
 ## Platforms and known limits
 
-**Real Claude Code sessions have only been tried on Windows**, with the desktop app and Claude Code
-2.1.355. Other versions of Claude Code are untested. Nobody has yet used the dashboard on macOS or
-Linux with real sessions.
+**Real sessions have only been tried on Windows.** Claude Code was tried in the desktop app, version
+2.1.355. The Codex reader follows the session files written by codex-cli 0.179 and the Codex desktop
+app. Other versions are untested. Nobody has yet used the dashboard on macOS or Linux with real
+sessions, and the new parts for Codex, the welcome screen and the tour have not been tried there.
 
 Also not tried:
 
 - The Windows ARM64 package was built and never run.
 - The macOS packages were never run on a Mac they were downloaded to.
 - `npx` from a git repository was tried only on Windows, with a local repository.
+- Claude Code in a terminal, with `claude -p`, in an editor extension or from the Agent SDK.
+- Codex in a terminal, an editor extension or `codex exec`.
 
 Not yet verified in real use:
 
+- Codex approval alerts: the hooks running inside Codex, Codex's trust step, and a real hook payload.
+- Connecting from the page against a real settings file. It was built and tested on made-up ones.
 - Clicking a real desktop notification to jump to the node. The notification itself was seen to fire;
   the click-through was only tested against a stand-in.
 - Agent teams. Teammate handling is written from the docs and has never seen a real teammate.
@@ -388,19 +584,32 @@ Not yet verified in real use:
 
 Known limits:
 
-- A session already running when the server starts appears at its next event, with its elapsed time
-  counted from then.
-- Events that happen while the server is stopped are lost; the tree picks up from the next one.
+- A Claude Code session already running when the server starts appears at its next event, with its
+  elapsed time counted from then.
+- Claude Code events that happen while the server is stopped are lost; the tree picks up from the
+  next one.
+- **A Claude Code session you interrupt with Esc stays "Working"** until something else happens in it.
+  Claude Code 2.1.335 and later has an `Interrupt` event for this, which the dashboard understands but
+  does not install: an older Claude Code reading the same settings file would show a warning at the
+  start of every terminal session.
+- A terminal Claude Code that is not logged in cannot run a turn, so there is nothing to show. Run
+  `claude` and log in first.
+- A top-level Codex session never shows as finished.
+- Without approval alerts, added and trusted, Codex never shows as waiting.
+- A Codex thread that began more than 30 days ago is [not found by tracking alone](#codex).
+- A replay marks only the waits still open at the end of the run.
 - Workflow agents are numbered, not named, because hooks do not carry their labels.
 - A spawned session that never starts (for example in a folder you have not trusted) shows as
   "Failed: did not start" two minutes after the spawn.
-- Token counts need the transcript to be inside the Claude Code folder or `CCDASH_TRANSCRIPT_ROOTS`.
-  A Claude Code folder on a network path (`\\computer\share`) gets no token counts.
+- Claude Code token counts need the transcript to be inside the Claude Code folder or
+  `CCDASH_TRANSCRIPT_ROOTS`. A Claude Code folder on a network path (`\\computer\share`) gets no
+  token counts.
 
 <details>
 <summary>What was tested where</summary>
 
-As of the first release (v0.1.0, 2026-12-24):
+As of the first release (v0.1.0, 2026-12-24). The parts added in 0.2 have automated tests, run on
+Windows only so far.
 
 | | Windows | Linux | macOS |
 |---|---|---|---|
@@ -434,8 +643,8 @@ A session, a child session, subagents two levels down and a workflow:
 
 ### What depends on undocumented behaviour
 
-The docs describe the hook events and their fields. Everything below goes beyond them and could
-change with a Claude Code or desktop app update.
+The Claude Code docs describe its hook events and their fields, and Codex's session files are not
+documented at all. Everything below could change with a Claude Code, desktop app or Codex update.
 
 | Used for | If it changes |
 |---|---|
@@ -445,6 +654,9 @@ change with a Claude Code or desktop app update.
 | Workflow runs | Workflow agents appear directly under their session instead of under a workflow row |
 | Spotting an agent that was stopped | The agent stays on "Working" until its session ends |
 | `model`, `effort` on each row | The column shows a dash |
+| Where a Claude Code session runs | The row says `Claude` with no surface |
+| Everything about Codex sessions | Rows are missing or incomplete; lines that cannot be read are skipped |
+| Placing a Codex plugin thread under its caller | It shows as its own tree |
 
 The Windows location of the app's session records was seen on one installation. Where the app keeps
 them on macOS or Linux is not documented and has not been seen, so the dashboard does not guess. If
@@ -464,6 +676,10 @@ How the links were worked out, with examples: [FINDINGS.md](FINDINGS.md).
 | Workflow runs | The `Workflow` tool's result (`runId`, `taskId`) and the `workflows/<runId>/` folder in agent transcript paths |
 | Spotting an agent that was stopped | `<task-notification>` text in prompts, and an agent vanishing from `background_tasks` |
 | `model`, `effort` on each row | Hook fields added in Claude Code 2.1.345 |
+| Where a Claude Code session runs | `entrypoint` in `sessions/<pid>.json`. `CCDASH_NO_APPFILES=1` turns this off too |
+| Everything about Codex sessions | The format of Codex's session files: [docs/codex-format.md](docs/codex-format.md) |
+| Where a Codex session runs | `originator` in the session file |
+| Placing a Codex plugin thread under its caller | A `Bash` or `PowerShell` command containing `codex`, shortly before, in the same folder |
 
 </details>
 
@@ -478,12 +694,13 @@ build step and no dependencies.
 The same on Windows, macOS and Linux (`npx` needs git installed for this):
 
 ```sh
-npx github:kik2017/CC-SessionTracker hooks install
 npx github:kik2017/CC-SessionTracker --open
 ```
 
+Then connect from the page, or with `npx github:kik2017/CC-SessionTracker hooks install`.
+
 `npx` keeps the program in npm's cache, which can be cleared at any time. So in this case
-`hooks install` copies the one script a hook needs to run, `hook-forward.mjs`, into `~/.cc-dashboard/`.
+connecting copies the one script a hook needs to run, `hook-forward.mjs`, into `~/.cc-dashboard/`.
 
 </details>
 
@@ -493,11 +710,11 @@ npx github:kik2017/CC-SessionTracker --open
 ```sh
 git clone https://github.com/kik2017/CC-SessionTracker.git cc-dashboard
 cd cc-dashboard
-node hooks.mjs install
-node server.mjs
+node cli.mjs --open
 ```
 
-`node cli.mjs` is the same command the other two ways run, so `node cli.mjs --open` works too.
+`node cli.mjs` is the same command the other two ways run. Connect from the page, or with
+`node hooks.mjs install`.
 
 </details>
 
@@ -505,25 +722,36 @@ node server.mjs
 
 ```text
 cc-dashboard [start] [--open] [--port N]
-cc-dashboard hooks show | install | remove [--port N]
+cc-dashboard hooks show | install | remove [--tool claude|codex] [--port N]
 cc-dashboard --help | --version
 ```
 
 Here `cc-dashboard` stands for `.\cc-dashboard.cmd`, `./cc-dashboard`,
-`npx github:kik2017/CC-SessionTracker` or `node cli.mjs`. **If you use `--port`, give the same number
-to `hooks install`,** or the hooks will keep sending to 58431.
+`npx github:kik2017/CC-SessionTracker` or `node cli.mjs`. `--tool claude` is the default.
+**If you use `--port`, give the same number to `hooks install`** (for both tools), or the hooks will
+keep sending to 58431. Connecting from the page uses the server's own port.
 
-Settings are environment variables, all optional.
+Settings are environment variables, all optional. The page's Connect buttons use the values the server
+was started with.
 
 | Variable | Meaning |
 |---|---|
 | `CCDASH_PORT` | Port for the server and for `hooks install` (default 58431) |
-| `CCDASH_DATA` | Folder for the event log |
-| `CCDASH_SETTINGS` | Another settings file for `hooks show`, `install` and `remove`, for trying them on a copy |
+| `CCDASH_DATA` | Folder for the event log and `config.json` |
+| `CCDASH_CODEX` | `1`: read Codex sessions. `0`: do not. Unset: as chosen in `Setup`, off until you turn it on |
+| `CCDASH_SETTINGS` | Another Claude Code settings file for `hooks show`, `install` and `remove`, for trying them on a copy |
+| `CCDASH_CODEX_HOOKS` | The same for Codex's `hooks.json` |
 | `CCDASH_TRANSCRIPT_ROOTS` | More folders whose transcripts may be read for token counts, separated by `;` on Windows and `:` elsewhere |
 | `CCDASH_APP_SESSIONS` | The desktop app's `claude-code-sessions` folder |
-| `CCDASH_NO_APPFILES` | `1`: do not read the desktop app's files |
+| `CCDASH_NO_APPFILES` | `1`: do not read the files Claude Code and its desktop app keep about sessions |
 | `CLAUDE_CONFIG_DIR` | Claude Code's own variable; the dashboard follows it |
+| `CODEX_HOME` | Codex's own variable; the dashboard follows it |
+
+For example, in PowerShell, to read Codex sessions for this run whatever `Setup` says:
+
+```powershell
+$env:CCDASH_CODEX = '1'; .\cc-dashboard.cmd --open
+```
 
 ## Troubleshooting
 
@@ -537,6 +765,49 @@ Settings are environment variables, all optional.
 4. Check that your settings do not have `"disableAllHooks": true`.
 5. Check that they have no `allowedHttpHookUrls` list without the dashboard's address.
 6. Check that no organisation policy allows managed hooks only.
+7. With a terminal Claude Code, check that it is logged in.
+
+</details>
+
+<details>
+<summary>No Codex sessions</summary>
+
+1. Turn tracking on in `?` > `Setup`, and check that `CCDASH_CODEX` is not `0`.
+2. If you use `CODEX_HOME`, start the dashboard with the same value.
+3. Sessions quiet for more than 12 hours are not shown. Send a message.
+4. Check that **Show idle** is ticked: a Codex session is idle between turns.
+5. A thread that began before yesterday can take about a minute to appear. One that began more than
+   30 days ago is not found by tracking alone: start a new one, or add approval alerts, and it appears
+   when its next turn ends.
+
+</details>
+
+<details>
+<summary>Codex never shows "Needs input"</summary>
+
+1. Add approval alerts: `Setup`, or `hooks install --tool codex`.
+2. Trust them in Codex: `/hooks` in the terminal, Settings > Hooks in the app. The dashboard cannot
+   see whether you have; `Setup` says `Waiting for first alert` until one arrives.
+3. Codex ignores a `hooks.json` that has any top-level key other than `hooks` and `description`.
+   Adding the alerts, from the page or with `hooks install --tool codex`, says so if yours does.
+4. Check that the hooks' port is the one the server prints.
+
+</details>
+
+<details>
+<summary>Approval alerts cannot be added: "a hook cannot run from …"</summary>
+
+On Windows, the path to Node.js or to the dashboard holds a character, such as `%` or `$`, that would
+change the command. Move the folder it names.
+
+</details>
+
+<details>
+<summary>A row stays "Working" or never finishes</summary>
+
+A Claude Code session interrupted with Esc stays "Working" until something else happens in it. A
+top-level Codex session is never shown as finished. See
+[Platforms and known limits](#platforms-and-known-limits).
 
 </details>
 
@@ -544,7 +815,7 @@ Settings are environment variables, all optional.
 <summary>"cannot listen on 127.0.0.1:58431"</summary>
 
 The dashboard is already running (just open the page), or another program has the port. Choose
-another with `--port` and run `hooks install --port` with the same number.
+another with `--port` and run `hooks install --port` with the same number, for each tool you connected.
 
 </details>
 
@@ -582,31 +853,49 @@ that browser.
 </details>
 
 <details>
-<summary><code>hooks install</code> or <code>hooks remove</code> says your settings file was not changed</summary>
+<summary>Connecting, <code>hooks install</code> or <code>hooks remove</code> is refused</summary>
 
-The line above that says why. If the file is not valid JSON, fix it (Claude Code needs it to be valid
-too). If it is read-only, or the disk is full, fix that. Then run the command again.
+The message says why. Nothing is changed and no new backup is left behind. For a read-only file the
+command line says:
+
+```text
+You are not allowed to change <full path of settings.json>: the file or its folder is read-only or protected. Change its permissions, then try again. (EPERM)
+Your settings file was not changed.
+```
+
+The page shows the same sentence. The code in brackets is the system's own, for bug reports. A file
+that another program holds, a folder that cannot be made and a full disk each get their own sentence.
+If the file is not valid JSON, fix it (the tool that owns it needs it to be valid too). Then try
+again.
 
 </details>
 
 ## Removing everything
 
-1. `cc-dashboard hooks remove` (do this first: afterwards the program may be gone).
+1. `cc-dashboard hooks remove`, and if you added Codex's approval alerts,
+   `cc-dashboard hooks remove --tool codex` (do this first: afterwards the program may be gone).
 2. Stop the server with Ctrl+C.
 3. If you want to keep your history, copy `events.jsonl` somewhere else now.
 4. Delete the unpacked folder or the clone.
-5. Delete `~/.cc-dashboard` (the log, and the script copied there for `npx`), and `data/` if your log
-   was there. If you set `CCDASH_DATA`, delete the `events.jsonl` in that folder.
-6. If you like, delete the backups: `settings.json.bak-ccdash-*` next to your Claude Code settings.
+5. Delete `~/.cc-dashboard` (the log, `config.json`, and the script copied there for `npx`), and
+   `data/` if your log was there. If you set `CCDASH_DATA`, delete `events.jsonl` and `config.json`
+   in that folder.
+6. If you like, delete the backups: `settings.json.bak-ccdash-*` next to your Claude Code settings and
+   `hooks.json.bak-ccdash-*` in Codex's folder.
+
+Codex's session files were only read, so there is nothing to clean up in them.
 
 ## For developers
 
 [docs/development.md](docs/development.md) covers what each file does, testing, packaging and
 releases. [SCHEMA.md](SCHEMA.md) describes the log format, the rules, the page's API, and the
-contract between the Show tab and a style.
+contract between the Show tab and a style. [docs/codex-format.md](docs/codex-format.md) describes what
+is read from Codex's files. [CHANGELOG.md](CHANGELOG.md) lists what changed in each version.
 
 ## Licence
 
-[MIT](LICENSE). The portable packages also contain Node.js, under its own licence
-(`runtime/LICENSE`). Claude and Claude Code are Anthropic's products and names; this project only
-talks to Claude Code through its hooks and files.
+© 2026 @waitingonthecat. [MIT License](LICENSE).
+
+The portable packages also contain Node.js, under its own licence (`runtime/LICENSE`). Claude and
+Claude Code are Anthropic's products and names, and Codex is OpenAI's. This project only talks to them
+through their hooks and files.

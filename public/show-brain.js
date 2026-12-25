@@ -1,6 +1,7 @@
 // Show style "Brain with dendrites": the root is a brain made of light, every other node is a nerve
 // branch that grows out of it and ends in a synapse bulb. Contract: SCHEMA.md sections 4 and 6.
-// The brain itself is always ice. A branch carries its agent's colour, faintly; state shows in the bulb.
+// The brain itself is always ice. A branch carries its agent's colour, faintly; the bulb shows the tool in
+// its core and the state on its rim. With a node pinned, its branches home are lit and the rest stands back.
 (() => {
   const T = window.ShowTheme;
   // Everything is laid out in design units on a 900 x 1600 sheet that is scaled onto scene.safe.
@@ -267,22 +268,11 @@
         ctx.drawImage(glowSprite(color), x - radius, y - radius, radius * 2, radius * 2);
       };
       const circle = (x, y, radius, from = 0, to = TAU) => { ctx.beginPath(); ctx.arc(x, y, radius, from, to); };
-      // A node's end: a dark collar, a thin ring in the agent's own colour, and a disc in its status
-      // colour with the status glyph cut into it, so status never rests on colour alone.
-      const endpoint = (x, y, radius, status, own, alpha) => {
+      // a node's end: its tool in the core, its state on the rim
+      const endpoint = (node, x, y, radius, alpha) => {
         ctx.globalCompositeOperation = 'source-over';
-        ctx.globalAlpha = .9 * alpha;
-        ctx.fillStyle = T.bg;
-        circle(x, y, radius * 1.6);
-        ctx.fill();
-        ctx.globalAlpha = alpha;
-        ctx.strokeStyle = own || T.silver;
-        ctx.lineWidth = 2.6;
-        ctx.stroke();
-        ctx.fillStyle = T.status[status] || T.status.idle;
-        circle(x, y, radius);
-        ctx.fill();
-        T.glyph(ctx, status, x, y, radius * 1.2, T.bg);
+        const r = Math.max(radius, T.least(scene, node) / k);
+        node.rim = T.node(ctx, node, x, y, r, { time, still, alpha }) * k;
       };
 
       if (!(k > 0)) return;
@@ -299,7 +289,7 @@
       // Every node, rings and all, stays 16 units inside what is left: the outer part of the layout is
       // drawn in toward the brain, dendrites with it.
       const mag = scene.zoom ?? 1, coreX = safe.x + safe.w / 2, coreY = safe.y + safe.h * .505;
-      const bulb = 17 * L.bulk * 1.12 * 1.81 + 2;       // the largest a bulb and its rings can be
+      const bulb = Math.max(17 * L.bulk * 1.12 * .86, (scene.least || 0) * 1.27 / k) * 2.3 + 2;       // the largest a bulb and its rings can be
       const xRoom = (Math.min(coreX / mag, (scene.w - coreX) / mag) - 16) / k - bulb - 15; // 15: the rock
       const upRoom = BY - ((coreY - coreY / mag + 16 - safe.y) / k + bulb + 6);             // 6: the bob
       const downRoom = (coreY + (scene.h - coreY) / mag - 16 - safe.y) / k - bulb - 6 - BY;
@@ -418,7 +408,8 @@
         const flash = Math.max(0, 1 - (time - st.flashAt) / .5);
         const passing = wave < 0 ? 0 : Math.max(0, 1 - Math.abs(wave - Math.hypot(st.x - BX, st.y - BY)) / 130);
         const lit = s === 'done' ? afterglow * .25 + passing * .5 : 0;
-        const alpha = ({ working: .6, waiting: .5, done: .42, failed: .34, idle: .32 }[s] ?? .32) * (1 + st.z * .12);
+        const pinned = node.lit || 0, back = 1 - .7 * (node.dim || 0);
+        const alpha = lerp({ working: .6, waiting: .5, done: .42, failed: .34, idle: .32 }[s] ?? .32, .95, pinned) * (1 + st.z * .12);
         const upto = st.g * SEG, last = Math.floor(upto);
         let n = 0;
         for (; n <= last; n++) {
@@ -432,15 +423,15 @@
           const [x, y] = along(node, st.g);
           outline.set([x, y, 0, 0], n++ * 4);
         }
-        ctx.globalAlpha = .07 + flash * .3 + lit * .35;
+        ctx.globalAlpha = (.07 + flash * .3 + lit * .35 + pinned * .22) * back;
         ctx.strokeStyle = own;
         ctx.lineWidth = 13;
         ctx.beginPath();
         ctx.moveTo(outline[0], outline[1]);
         for (let i = 1; i < n; i++) ctx.lineTo(outline[i * 4], outline[i * 4 + 1]);
         ctx.stroke();
-        ctx.globalAlpha = Math.min(1, alpha + flash * .4 + lit * .4);
-        ctx.fillStyle = flash ? mix(own, T.copper, flash * .8) : lit ? mix(own, T.iceHot, clamp(lit)) : own;
+        ctx.globalAlpha = Math.min(1, alpha + flash * .4 + lit * .4) * back;
+        ctx.fillStyle = flash ? mix(own, T.copper, flash * .8) : lit || pinned ? mix(own, T.iceHot, clamp(lit + pinned * .45)) : own;
         ctx.beginPath();
         ctx.moveTo(outline[0] + outline[2], outline[1] + outline[3]);
         for (let i = 1; i < n; i++) ctx.lineTo(outline[i * 4] + outline[i * 4 + 2], outline[i * 4 + 1] + outline[i * 4 + 3]);
@@ -528,8 +519,8 @@
         const st = node.s.brain;
         if (!node.depth || st.g < 1) continue;
         const x = st.x + st.ox, y = st.y + st.oy, s = st.status, since = time - st.statusAt;
-        const r = bulbRadius(node) * st.size, bright = 1 + st.z * .12;
-        const hue = T.status[s] || T.status.idle, alert = s === 'waiting' || s === 'failed';
+        const back = 1 - .68 * (node.dim || 0), r = bulbRadius(node) * st.size, bright = (1 + st.z * .12) * back;
+        const hue = T.status[s] || T.status.idle;
         let disc = r * .76;
         ctx.globalCompositeOperation = 'lighter';
         const born = time - st.growAt - GROW;
@@ -548,26 +539,20 @@
           glow(x, y, r * (3.6 + b * .5), hue, (.45 + b * .16) * bright);
         } else if (s === 'waiting') {
           disc = r * .86;
-          glow(x, y, r * 3.6, hue, .36);
+          glow(x, y, r * 3.6, hue, .36 * back);
         } else if (s === 'done') {
           const c = still ? 1 : clamp(since / .7);
           disc = lerp(r * .8, r * .68, c);
-          glow(x, y, lerp(r * 3.6, r * 2, c * c), hue, lerp(.85, .3, c) + afterglow * .22);
+          glow(x, y, lerp(r * 3.6, r * 2, c * c), hue, (lerp(.85, .3, c) + afterglow * .22) * back);
         } else if (s === 'failed') {
           const flash = since < .12 || (since > .22 && since < .36);
           disc = r * .86;
-          glow(x, y, r * (flash ? 7 : 3), hue, flash ? 1 : .3);
+          glow(x, y, r * (flash ? 7 : 3), hue, flash ? 1 : .3 * back);
         }
-        endpoint(x, y, disc, s, node.color, s === 'idle' ? .85 * Math.min(1, bright) : .97);
-        if (alert) {                                    // and an outer broken ring for the two that want a person
-          ctx.strokeStyle = hue;
-          ctx.lineWidth = 3.5;
-          if (s === 'waiting') { circle(x, y, disc * 2.1, -.3 * Math.PI, 1.3 * Math.PI); ctx.stroke(); }
-          else for (let i = 0; i < 3; i++) { circle(x, y, disc * 2.1, i * TAU / 3 - 1.2, i * TAU / 3 + .3); ctx.stroke(); }
-        }
-        ctx.globalCompositeOperation = 'lighter';
-        const tool = time - st.toolAt;
-        if (tool < .35) glow(x, y, r * 4, T.iceHot, 1 - tool / .35);
+        if (node.hot) glow(x, y, r * 5, hue, .7 * node.hot);
+        const tool = time - st.toolAt;                  // behind the node, so its core keeps its colour
+        if (tool < .35) glow(x, y, r * 4.5, T.iceHot, 1 - tool / .35);
+        endpoint(node, x, y, disc, s === 'idle' ? .85 * Math.min(1, bright) : .97 * back);
       }
 
       // the root's own state: a node's end in the middle of the brain, which itself stays ice
@@ -579,10 +564,10 @@
       if (root) {
         ctx.globalCompositeOperation = 'lighter';
         glow(BX, BY, rootDisc * 3.4, T.iceHot, .5 * life);
-        endpoint(BX, BY, rootDisc, own, root.color, .97);
+        endpoint(root, BX, BY, rootDisc, .97);
       }
       if (own === 'waiting') {
-        ctx.globalAlpha = .9;
+        ctx.globalAlpha = still ? .9 : .65 + .3 * Math.sin(time * TAU / 2.8);
         ctx.strokeStyle = ctx.fillStyle = T.status.waiting;
         ctx.lineWidth = 4;
         arc(-.4 * Math.PI, 1.4 * Math.PI);

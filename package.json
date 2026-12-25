@@ -1,7 +1,7 @@
 {
   "name": "cc-dashboard",
-  "version": "0.1.1",
-  "description": "A live tree of your Claude Code sessions, subagents and workflows, on your own computer. Unofficial.",
+  "version": "0.2.0",
+  "description": "Follow Claude Code and Codex sessions, subagents and workflows live on your computer. Unofficial.",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -26,11 +26,14 @@
     "lib/",
     "public/",
     "SCHEMA.md",
-    "FINDINGS.md"
+    "FINDINGS.md",
+    "sample/",
+    "docs/codex-format.md",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "start": "node cli.mjs start",
-    "test": "node --test",
+    "test": "node scripts/test.mjs",
     "package": "node scripts/package.mjs"
   }
 }

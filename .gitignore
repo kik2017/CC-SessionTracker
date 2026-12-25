@@ -1,6 +1,9 @@
 # the event log: holds summaries of your real sessions
 data/
 *.jsonl
+# made-up logs that ship with the project
+!sample/events.jsonl
+!test/fixtures/**/*.jsonl
 
 # built packages and downloads
 dist/
