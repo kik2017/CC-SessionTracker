@@ -216,7 +216,7 @@ test('the three scopes, over the made-up 0.3 log', () => {
   const now = fixture.at(-1).ts;
   const s = ms => (ms - T0) / 1000;
   const today = waitList(state, { now, sample: true });
-  assert.deepEqual(today.wait, { ms: 357_000, count: 7, longestMs: 69_000, open: true, openSince: T0 + 2_801_000 });
+  assert.deepEqual(today.wait, { ms: 367_000, count: 8, longestMs: 69_000, open: true, openSince: T0 + 2_801_000 });
   assert.deepEqual(today.down, { ms: 1_520_000, count: 3 });
   assert.deepEqual(periodStats(state, { now, sample: true }).today, { from: T0, to: now, wait: today.wait, down: today.down });
   assert.deepEqual(today.items.map(i => [i.type, i.name ?? i.why, s(i.from), i.to === null ? null : s(i.to), i.counted, i.cut]), [
@@ -229,17 +229,19 @@ test('the three scopes, over the made-up 0.3 log', () => {
     ['wait', 'Seed catalogue', 921, 980, 59_000, true],
     ['down', 'asleep', 980, 2000, undefined, undefined],
     ['wait', 'Bakery order form', 2150, 2170, 20_000, false], // its command then ran for ten minutes
+    ['wait', 'Bakery order form', 2785, 2795, 10_000, false], // ended by the transcript, its command still running
     ['wait', 'Seed catalogue', 2801, null, 59_000, false],
   ]);
   const long = fixture.find(e => e.ev === 'PostToolUse' && e.tool.ms === 600_000);
   assert.equal(long.ts, T0 + 2_770_000);
+  assert.deepEqual(waitsOf(today).at(-2).end, { ev: 'ToolStart', tool: 'Bash', text: 'Bash began to run' });
   assert.equal(sum(waitsOf(today)), today.wait.ms);
   assert.equal(waitsOf(today)[1].root, 'Seed catalogue');
   assert.deepEqual(waitsOf(today).filter(i => i.cut).map(i => i.end.why), ['stopped', 'asleep']);
 
   // with Codex: its wait from the approval hook at 231 to the command's end at 260 is one more
   const all = waitList(state, { now, sample: true, codexWaits: true });
-  assert.deepEqual([all.wait.ms, all.wait.count], [386_000, 8]);
+  assert.deepEqual([all.wait.ms, all.wait.count], [396_000, 9]);
   assert.deepEqual(waitsOf(all)[3], {
     type: 'wait', node: 's:019a7e57-0000-7000-8000-00000000000c', name: 'Speed up the tile loader', app: 'codex', kind: 'session',
     from: T0 + 231_000, to: T0 + 260_000, ms: 29_000, counted: 29_000, open: false, cut: false,
@@ -333,7 +335,7 @@ test('every event of a 0.3 log has no sid or is one that 0.2.0 already knew', ()
   ];
   for (const e of [...fixture, ...sample]) assert.ok(e.sid === undefined || known.includes(e.ev), e.ev);
   const added = [...fixture, ...sample].filter(e => !known.includes(e.ev));
-  assert.deepEqual([...new Set(added.map(e => e.ev))], ['Gap'], 'the one new event');
+  assert.deepEqual([...new Set(added.map(e => e.ev))], ['Gap', 'ToolStart'], 'the two new events');
   assert.ok(added.every(e => !('sid' in e)));
 });
 

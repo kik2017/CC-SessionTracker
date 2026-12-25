@@ -11,7 +11,7 @@ import { normalize } from './lib/normalize.mjs';
 import { dataDir as findDataDir, readPort } from './lib/paths.mjs';
 import { setupRoutes } from './lib/setup.mjs';
 import { periodStats, waitList } from './lib/stats.mjs';
-import { createAppLookup, createTokenScanner, transcriptPath } from './lib/sources.mjs';
+import { createAppLookup, createStartWatcher, createTokenScanner, transcriptPath } from './lib/sources.mjs';
 import { apply, createState, gapSince, nodeDetail, ownerNode, runList, runTree, snapshot } from './lib/tree.mjs';
 
 process.on('uncaughtException', err => console.error('survived:', err));
@@ -84,6 +84,7 @@ function beat() {
 
 const tokens = createTokenScanner(state, emit);
 const lookupSession = createAppLookup(state, emit);
+const toolStarts = createStartWatcher(state, emit);
 const codex = createCodexSource({ state, emit });
 
 // ---- the dashboard's own choices ----
@@ -385,6 +386,7 @@ server.listen(port, '127.0.0.1', () => {
   }
 
   setInterval(beat, 30_000);
+  setInterval(() => toolStarts.check(), 1000); // nothing to do unless a node is waiting about a tool call
   setInterval(() => {
     noticeGap();
     reduce({ ev: 'Tick', ts: Date.now() }); // not logged: replay applies the same time rules itself
