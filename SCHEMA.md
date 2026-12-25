@@ -1495,6 +1495,25 @@ logged event".
 it out of `waiting` (the same clock the node's times use: `at` when the event has one, else `ts`;
 never before its start). It belongs to the node, whatever its kind or app.
 
+**Where a wait ends.** Claude Code sends no event when the user answers a permission prompt. The
+next thing the dashboard hears is the tool's `PostToolUse`, after the tool has run. That event's
+`tool.ms` is the tool's own run time and does not include the time the prompt was open (in real
+logs a question left open for minutes reports 0 ms). So a wait closed by a `PostToolUse` or
+`PostToolUseFailure` that carries `tool.ms` ends at that event's time minus `tool.ms`, never
+before the wait's own start: the run time of an approved command is not time spent waiting for a
+person. A wait closed by any other event ends at that event. Two limits follow, and "What each
+light means" states both:
+
+- Until the closing event arrives the node still says `waiting`, and a live clock still counts.
+  While an approved command is running, the clock on screen can therefore be ahead; it is set back
+  to the moment the tool began as soon as the tool finishes. The recorded figure never includes
+  the run time.
+- A wait whose closing event never arrives (a terminal that was killed; an Esc on a Claude Code
+  without the `Interrupt` hook, until the next prompt) counts until the next downtime.
+
+A `PermissionRequest` for a node whose wait a downtime has cut begins a new wait, although the
+node never left `waiting`: the answer to the old question may have gone unrecorded.
+
 **A wait is never counted through a downtime.** When a downtime begins, every wait then open ends,
 for counting, at the downtime's `from`. The node itself is left as it is: it still says `waiting`
 in the tree until its next event, exactly as in 0.2, because the dashboard cannot know what happened
@@ -1561,7 +1580,8 @@ An unknown run or node answers `404` with `{}`.
   "wait": { "ms": …, "count": …, "longestMs": …, "open": …, "openSince": … },   // as in /api/stats, over this scope
   "down": { "ms": …, "count": … },
   "items": [ Wait | Down, … ],      // oldest first by "from"
-  "truncated": false                // true when only the latest 500 items are given
+  "truncated": false                // true when only the latest 500 items are given. "wait" and "down"
+                                    //   are still of everything, so the listed "counted" values then add up to less
 }
 
 // Wait
@@ -1596,15 +1616,18 @@ An unknown run or node answers `404` with `{}`.
   gap appears where it happened.
 - **Codex waits.** A Codex node is `waiting` only through a Codex approval hook (7.4), so a Codex
   wait exists only when approval alerts are really connected. Whether such waits are *counted* by
-  these two feeds is one switch: `CCDASH_CODEX_WAITS=1` counts them, `=0` leaves them out, and
-  without it the constant `CODEX_WAITS` in `lib/stats.mjs` decides. It is `false` until the alerts
-  have been seen working on a real Codex. Left out, a Codex wait is in neither feed; the tree still
-  shows the node as `waiting`, as in 0.2.
+  these two feeds is a release decision in the code, not a setting: the constant `CODEX_WAITS` in
+  `lib/stats.mjs`. It is `false` until the alerts have been seen working on a real Codex, and no
+  environment variable, option or page control changes it, so nobody can turn on a figure that has
+  not been proven. Left out, a Codex wait is in neither feed; the tree still shows the node as
+  `waiting`, as in 0.2. "What each light means" says so, and why.
 - The sample: `scripts/make-sample.mjs` gives the sample run two finished waits that overlap each
   other, as well as the wait still open at its end, so the union rule can be checked by hand. The
   expected figures are written as a comment in that script and asserted in `test/stats.test.mjs`.
   The sample holds no downtime. Its open wait is a Claude node, so the clock runs in the sample
-  whatever the Codex switch says.
+  whatever `CODEX_WAITS` says. The server moves the sample to end just now at least every 15
+  minutes (7.9), so that open wait never reads more than about 17 minutes however long the sample
+  is left on screen.
 - There is no figure for sessions, agents, tokens or tool calls in 0.3, and no week.
 
 `lib/stats.mjs` exports `periodStats(state, { now, sample, codexWaits })` and
@@ -1727,10 +1750,28 @@ saved image and clip:
 
 **What a style does.** Section 6 said the centrepiece never changes hue with state; that is
 overridden for one state. While `scene.state` is `waiting` the centrepiece takes
-`ShowTheme.status.waiting` in place of ice, and everything that travels, spins or streams in it
-stops. A slow, even pulse of its glow (one cycle in 2 s or more) is allowed, because waiting is the
-one thing being said. The change takes at most 0.6 s each way. With `reducedMotion` it is the
-colour change alone. Nodes keep their own marks and rings throughout.
+`ShowTheme.status.waiting` in place of ice. What else it does depends on whether anything is
+still working (`scene.totals.working`), because the picture must not show less than is true:
+
+- **Waiting, and nothing working:** everything that travels, spins or streams stops. A slow, even
+  pulse of the centrepiece's glow (one cycle in 2 s or more) is allowed, because waiting is the one
+  thing being said.
+- **Waiting, while others still work:** the centrepiece is yellow and the clock runs, and the
+  sessions that are working keep what is theirs: the steady motion that says something is working,
+  and a pulse for each of their real events, at their own nodes. A viewer reads both "it is waiting
+  for a human" and "these others are still busy" from the same picture.
+
+The change of colour takes at most 0.6 s each way. With `reducedMotion` it is the colour change
+alone. Nodes keep their own marks and rings throughout.
+
+So the centrepiece has three states a viewer can tell apart, and a fourth when the server is lost:
+
+| State | What the centrepiece does | What it means |
+|---|---|---|
+| `working` | ice; steady motion, and a pulse for each real event at its node | sessions are working |
+| `waiting` | yellow, with the clock; still apart from a slow even pulse, unless others still work | a session is waiting for a person |
+| `idle` | ice; the heartbeat of 9.12 rule 2 and nothing else | nothing is working |
+| `offline` | the whole frame held still and dimmed, under `DISCONNECTED` | the page has lost its server |
 
 **The receipt.** Clicking the clock or the foot's waited figure opens the receipt of 9.11 for the
 same scope. The toolbar's Session group gets a `Waits` button that does the same, so it can be
@@ -1754,7 +1795,8 @@ Its words come from `today` of `/api/stats`:
 - With `down.ms` of a minute or more, muted, after the rest: `dashboard off for 2 h 10 min today`.
   Its tooltip: `Waits are counted only while the dashboard is running.`
 - In sample mode the line reads `Waited for you in this sample: …`.
-- Durations: under a minute `42 s`; under an hour `47 min`; else `1 h 12 min`.
+- Durations are rounded down, never up: under a minute `42 s`; under an hour `47 min`; else
+  `1 h 12 min`.
 
 The page asks again when a snapshot arrives (at most once in 5 s) and at least once a minute, and
 while `wait.open` is true it counts on by itself between answers. The figure is the server's; the
@@ -1815,7 +1857,10 @@ button close it; focus returns to what opened it; it reads again every 5 s while
   `8 s of this overlaps an earlier wait and is counted once`.
 - **A downtime** is a row of its own in the same list, set apart: `Dashboard not running`
   (`Computer asleep`, `Before the dashboard's first record`), its two times and its length.
-- **Foot:** `Counted: 47 min`, the sum of the counted parts, which is the figure.
+- **Foot:** `Counted: 47 min 12 s`, the sum of the counted parts, which is the figure.
+- **Durations in the receipt** carry seconds below an hour, rounded down (`42 s`, `1 min 9 s`,
+  `47 min 12 s`, then `1 h 12 min`), in the head, the rows and the foot, so that a reader can add
+  the rows up and reach the foot.
 - **With `names: false`:** the node is shown as `label(node)` and the two events as their kind and
   the tool's name only (`Permission request · Bash`, `Tool finished · Bash`, `Prompt sent`,
   `Turn ended`, `Interrupted`, `Session ended`), never their text. This is the Show tab's privacy
@@ -1831,9 +1876,15 @@ differ. They are what "every light has a reason" means in code.
    because of the tree or one of its real events. Still decoration that claims nothing (a frame, a
    bracket, a grid, a steady glow) is allowed. Decoration that moves by itself is not: it is tied
    to a real quantity or made still.
-2. **Idle looks idle.** While `scene.state` is `idle`, nothing pulses, streams, spins, drifts,
-   sweeps, blinks or counts. A steady glow is fine. This holds in every power mode and for the 3D
-   panels' cameras.
+2. **Idle looks idle.** While `scene.state` is `idle`, nothing streams, spins, drifts, sweeps,
+   blinks, flashes or counts, and nothing reads as activity. This holds in every power mode and for
+   the 3D panels' cameras. One thing is allowed, by the owner's ruling: **the heartbeat.** In a live
+   view the centrepiece's glow rises and falls slowly, one cycle in about 4 s, by a small amount,
+   in its ice colour, with nothing travelling. It is a resting animation: it shows that nothing is
+   working, and claims nothing else. It must be plainly slower and calmer than anything real work
+   does, so the two cannot be confused in a clip. It is not drawn in a replay, and with
+   `reducedMotion` the glow is steady. It is not a sign of the connection: while the page is
+   `offline` the whole frame is held still (rule 5), the heartbeat with it, like everything else.
 3. **Working.** While it is `working`, steady ambient motion in the centrepiece is allowed: it says
    that something is working, which is true. A discrete signal (a pulse along a link, a flash, a
    burst, a particle sent somewhere) happens only for a real event of that kind, at that node.
@@ -1847,6 +1898,17 @@ differ. They are what "every light has a reason" means in code.
 7. **No figure without a source.** Every number on the canvas is in "What each light means" with
    what it counts. A panel that has nothing true to show draws its frame and label and leaves the
    rest empty, as section 5 already says.
+
+**Clocks keep counting.** Elapsed time is real, so a clock is not fake activity: uptime, the
+runtime of anything still open, the spawn span and "4s ago" count on at idle. The runtime of a
+finished node holds at its end. A rate is different: the rate charts hold their last 60 s of work,
+captioned so, when nothing is working.
+
+**One switch per idle behaviour.** The owner judges how calm is too calm when they test. So each
+thing that these rules hold still at idle (each centrepiece's ambient motion, the heartbeat's
+period, the 3D cameras, the dot before the label, the roster's order, the rate charts, the callout's
+tour) is a named constant or a single test at the top of its file, so that letting one of them move
+a little at idle is a one-line change.
 
 What each owner found and changed is listed under "As audited", added to this section when the
 audit is in.

@@ -1,6 +1,6 @@
 // Local dashboard of Claude Code and Codex sessions and their agents. Contracts: SCHEMA.md.
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, createReadStream, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -12,7 +12,7 @@ import { dataDir as findDataDir, readPort } from './lib/paths.mjs';
 import { setupRoutes } from './lib/setup.mjs';
 import { periodStats, waitList } from './lib/stats.mjs';
 import { createAppLookup, createTokenScanner, transcriptPath } from './lib/sources.mjs';
-import { apply, createState, nodeDetail, ownerNode, runList, runTree, snapshot } from './lib/tree.mjs';
+import { apply, createState, gapSince, nodeDetail, ownerNode, runList, runTree, snapshot } from './lib/tree.mjs';
 
 process.on('uncaughtException', err => console.error('survived:', err));
 process.on('unhandledRejection', err => console.error('survived:', err));
@@ -21,6 +21,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const port = readPort(process.env.CCDASH_PORT);
 const dataDir = findDataDir(here);
 const logFile = join(dataDir, 'events.jsonl');
+const aliveFile = join(dataDir, 'alive'); // when this server was last known to be running; not part of the log
 const sampleFile = join(here, 'sample', 'events.jsonl');
 const page = join(here, 'public', 'index.html');
 const { version } = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8'));
@@ -47,7 +48,39 @@ function commit(event) {
     console.error('could not write the log:', err.message);
   }
 }
-const emit = fields => commit({ v: 1, ts: Date.now(), ...fields });
+const emit = fields => {
+  noticeGap();
+  commit({ v: 1, ts: Date.now(), ...fields });
+};
+
+// ---- when the dashboard was not running (SCHEMA.md 9.1) ----
+
+// Set once the server is listening. Whatever runs first after the computer slept, or the process was frozen,
+// says so before it does anything else, so that nothing is logged or counted across the gap.
+let lastRan = null;
+function noticeGap() {
+  if (lastRan === null) return;
+  const now = Date.now();
+  const from = gapSince(lastRan, now);
+  lastRan = now;
+  if (from !== null) commit({ v: 1, ts: now, src: 'server', ev: 'Gap', from });
+}
+
+function lastAlive() {
+  try {
+    const text = readFileSync(aliveFile, 'utf8').trim();
+    return text ? Number(text) : NaN;
+  } catch {
+    return NaN;
+  }
+}
+
+function beat() {
+  noticeGap(); // first: a sleep must be in the log before the file says that we ran after it
+  try {
+    writeFileSync(aliveFile, `${Date.now()}\n`, { mode: 0o600 });
+  } catch { /* the next start then goes by the log alone */ }
+}
 
 const tokens = createTokenScanner(state, emit);
 const lookupSession = createAppLookup(state, emit);
@@ -86,6 +119,7 @@ const setupContext = {
 function handleHook(body) {
   let payload;
   try { payload = JSON.parse(body); } catch { return; }
+  noticeGap();
   const event = normalize(payload, Date.now());
   if (!event) return;
   const known = state.nodes.has(`s:${event.sid}`);
@@ -203,6 +237,7 @@ function waitScope(params, runId = id => id) {
 }
 
 async function route(req, res) {
+  noticeGap(); // a figure asked for right after a sleep must not count through it
   const [path, query] = req.url.split('?');
   // Refuse other host names (DNS rebinding), and hook posts made by a web page.
   const local = [`127.0.0.1:${port}`, `localhost:${port}`].includes(req.headers.host);
@@ -329,7 +364,11 @@ export const ready = new Promise(resolve => server.once('listening', () => resol
 // The log is only written once the port is ours, so a second copy cannot touch it.
 server.listen(port, '127.0.0.1', () => {
   endLastLine();
-  emit({ src: 'server', ev: 'ServerStart' });
+  lastRan = Date.now();
+  const alive = lastAlive(); // what the previous run left, read before this one writes its own
+  const ts = Date.now();
+  commit({ v: 1, ts, src: 'server', ev: 'ServerStart', ...(Number.isFinite(alive) && alive <= ts && { alive }) });
+  beat();
   reduce({ ev: 'Tick', ts: Date.now() });
   // config.json wins over what the log says was chosen
   const { codex: read, onboarded } = config;
@@ -345,7 +384,9 @@ server.listen(port, '127.0.0.1', () => {
     if (n.rank < 2 || !n.surface || (n.parent && n.link !== 'confirmed')) lookupSession(n.sid);
   }
 
+  setInterval(beat, 30_000);
   setInterval(() => {
+    noticeGap();
     reduce({ ev: 'Tick', ts: Date.now() }); // not logged: replay applies the same time rules itself
     tokens.scanActive(Date.now());
   }, 5000);

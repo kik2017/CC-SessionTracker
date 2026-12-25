@@ -564,16 +564,16 @@ test('no Codex file is opened for tokens or for a transcript path', async () => 
 
 // ---- the server ----
 
-async function serve(t, { before = '', env = {} } = {}) {
+async function serve(t, { before = '', env = {}, data = temp(), node = [] } = {}) {
   const probe = createServer().listen(0, '127.0.0.1');
   await once(probe, 'listening');
   const { port } = probe.address();
   probe.close();
   await once(probe, 'close');
-  const [data, home] = [temp(), temp()];
+  const home = temp();
   const logFile = path.join(data, 'events.jsonl');
-  fs.writeFileSync(logFile, before);
-  const server = spawn(process.execPath, [path.join(root, 'server.mjs')], {
+  if (before || !fs.existsSync(logFile)) fs.writeFileSync(logFile, before);
+  const server = spawn(process.execPath, [...node, path.join(root, 'server.mjs')], {
     env: {
       ...process.env, HOME: home, USERPROFILE: home, CCDASH_DATA: data, CCDASH_PORT: String(port), CCDASH_NO_APPFILES: '1', CCDASH_CODEX: '0',
       CLAUDE_CONFIG_DIR: path.join(home, 'claude'), CODEX_HOME: path.join(home, 'codex'), CCDASH_SETTINGS: path.join(home, 'settings.json'), ...env,
@@ -581,7 +581,7 @@ async function serve(t, { before = '', env = {} } = {}) {
   });
   let output = '';
   server.stderr.on('data', d => { output += d; });
-  t.after(async () => { if (server.exitCode === null) { server.kill(); await once(server, 'close'); } });
+  t.after(async () => { if (server.exitCode === null && server.signalCode === null) { server.kill(); await once(server, 'close'); } });
   await new Promise((resolve, reject) => {
     const limit = setTimeout(() => reject(new Error(`no start: ${output}`)), 15_000);
     server.stdout.on('data', d => { if (String(d).includes('data folder:')) { clearTimeout(limit); resolve(); } });
@@ -591,7 +591,10 @@ async function serve(t, { before = '', env = {} } = {}) {
     const response = await fetch(url + p, { signal: AbortSignal.timeout(5000) });
     return { status: response.status, body: await response.json().catch(() => null) };
   };
-  return { port, url, get, log: () => fs.readFileSync(logFile, 'utf8'), errors: () => output };
+  const stop = async () => { server.kill(); await once(server, 'close'); };
+  const events = () => fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
+  const post = payload => fetch(`${url}/hook`, { method: 'POST', body: JSON.stringify(payload) });
+  return { port, url, get, data, stop, events, post, log: () => fs.readFileSync(logFile, 'utf8'), errors: () => output };
 }
 
 const ask = (port, target, headers) => new Promise((resolve, reject) => {
@@ -643,8 +646,80 @@ test('sample=1 answers every endpoint from the sample, and the real log is not t
 
   assert.deepEqual((await s.get('/api/state')).body.nodes.map(n => n.sid), ['mine'], 'the real tree is as it was');
   assert.deepEqual((await s.get('/api/state?sample=0')).body.nodes.map(n => n.sid), ['mine']);
+  // the wait clock: the made-up figures of scripts/make-sample.mjs, a little older by now
+  const { body: stats } = await s.get('/api/stats?sample=1');
+  assert.deepEqual([stats.sample, stats.today.wait.count, stats.today.wait.open, stats.today.down], [true, 3, true, { ms: 0, count: 0 }]);
+  assert.equal(stats.today.wait.ms, stats.today.wait.longestMs + 32_000);
+  assert.ok(stats.today.wait.longestMs >= 110_000 && stats.today.wait.longestMs < 190_000, `${stats.today.wait.longestMs}`);
+  const { body: receipt } = await s.get('/api/waits?sample=1');
+  assert.deepEqual([receipt.scope, receipt.items.map(i => i.type)], ['today', ['wait', 'wait', 'wait']]);
+  for (const query of [`run=${id}`, `run=${old}`, `root=${encodeURIComponent(state.nodes.find(n => !n.parent && n.app === 'claude').id)}`]) {
+    assert.equal((await s.get(`/api/waits?sample=1&${query}`)).body.wait.count, 3, query);
+  }
+  for (const missing of ['/api/waits?sample=1&run=r:x:1', '/api/waits?sample=1&root=s:mine', '/api/waits?sample=1&run=', '/api/waits?run=r:x:1', '/api/waits?root=nobody']) {
+    const answer = await s.get(missing);
+    assert.deepEqual([answer.status, answer.body], [404, {}], missing);
+  }
+
   assert.equal(s.log(), before);
   assert.equal(s.errors(), '');
+});
+
+test('the heartbeat file lets the next start say when the last run ended', async t => {
+  const first = await serve(t);
+  const alive = () => Number(fs.readFileSync(path.join(first.data, 'alive'), 'utf8'));
+  const [started] = first.events();
+  assert.ok(started.ev === 'ServerStart' && !('alive' in started), 'no file yet: nothing to say');
+  assert.ok(alive() >= started.ts && alive() <= Date.now());
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(first.data, 'alive')).mode & 0o777, 0o600);
+  await first.post({ hook_event_name: 'PermissionRequest', session_id: 'mine', tool_name: 'Bash', tool_input: { command: 'ls' } });
+  await new Promise(resolve => setTimeout(resolve, 150));
+  const open = (await first.get('/api/stats')).body.today.wait;
+  assert.deepEqual([open.count, open.open], [1, true]);
+  await first.stop();
+  const left = alive();
+  await new Promise(resolve => setTimeout(resolve, 1200));
+
+  const second = await serve(t, { data: first.data });
+  const restarted = second.events().findLast(e => e.ev === 'ServerStart');
+  assert.equal(restarted.alive, left);
+  assert.ok(alive() >= restarted.ts);
+  const { body: list } = await second.get('/api/waits?scope=today');
+  const down = list.items.findLast(i => i.type === 'down');
+  assert.deepEqual([down.why, down.to], ['stopped', restarted.ts]);
+  assert.ok(down.ms >= 1000 && down.ms < restarted.ts - second.events()[1].ts + 1);
+  const wait = list.items.find(i => i.type === 'wait');
+  assert.deepEqual([wait.cut, wait.open, wait.end], [true, false, { ev: 'Down', why: 'stopped' }]);
+  assert.equal((await second.get('/api/state')).body.nodes[0].status, 'waiting');
+  await second.stop();
+
+  // a file that says nothing is no error
+  for (const text of ['', 'soon', '9999999999999']) {
+    fs.writeFileSync(path.join(first.data, 'alive'), text);
+    const next = await serve(t, { data: first.data });
+    assert.ok(!('alive' in next.events().findLast(e => e.ev === 'ServerStart')), JSON.stringify(text));
+    assert.equal(next.errors(), '');
+    await next.stop();
+  }
+});
+
+// The clock of the server alone is moved two minutes on, as after a sleep, a moment after it starts.
+test('a server that finds it has not run for over a minute logs a Gap before anything else', async t => {
+  const jump = 'const real = Date.now; let slept = 0; Date.now = () => real() + slept; setTimeout(() => { slept = 120_000; }, 1500);';
+  const s = await serve(t, { node: ['--import', `data:text/javascript,${encodeURIComponent(jump)}`] });
+  await s.post({ hook_event_name: 'PermissionRequest', session_id: 'mine', tool_name: 'Bash', tool_input: { command: 'ls' } });
+  await new Promise(resolve => setTimeout(resolve, 2000));
+  await s.post({ hook_event_name: 'UserPromptSubmit', session_id: 'other', prompt: 'back again' });
+  await new Promise(resolve => setTimeout(resolve, 200));
+  const events = s.events();
+  assert.deepEqual(events.map(e => e.ev), ['ServerStart', 'PermissionRequest', 'Gap', 'UserPromptSubmit']);
+  const gap = events[2];
+  assert.deepEqual([gap.src, gap.sid, gap.from >= events[1].ts, gap.ts - gap.from > 120_000], ['server', undefined, true, true]);
+  assert.ok(events[3].ts >= gap.ts, 'the log does not run backwards');
+  const { body: list } = await s.get('/api/waits');
+  const wait = list.items.find(i => i.type === 'wait');
+  assert.deepEqual([wait.cut, wait.end], [true, { ev: 'Down', why: 'asleep' }]);
+  assert.ok(wait.ms < 5000 && list.items.some(i => i.type === 'down' && i.why === 'asleep'));
 });
 
 test('the server takes a Codex hook, and answers a foreign Host with 403 everywhere', async t => {

@@ -81,7 +81,7 @@ async function post(path, body, again = true) {
   return { ok: false, refused: reply.status === 403, reason: String(data.error || data.note || '') };
 }
 
-const standing = () => JSON.stringify(['claude', 'codex'].map(t => [info[t].hooks, info[t].missing, !!info[t].reading]));
+const standing = () => JSON.stringify(['claude', 'codex'].map(t => [info[t].hooks, info[t].missing, !!info[t].reading, info[t].interrupt]));
 
 // Runs one write. Says what happened, and claims "nothing was changed" only when that is known.
 async function act(name, path, body, done) {
@@ -139,6 +139,16 @@ const codexAlerts = on => act(on ? 'alerts' : 'noalerts', '/api/setup/hooks', { 
   notice = warning(reply) ?? notice;
 });
 
+// Both Esc buttons install again: the installer adds its hook when every Claude Code in recent use is new
+// enough for it, and takes it out when one is not (SCHEMA.md 9.5). Its note says which happened.
+const setEsc = on => act(on ? 'escon' : 'escoff', '/api/setup/hooks', { tool: 'claude', action: 'install' }, reply => {
+  const done = (info.claude.interrupt === 'on') === on;
+  notice = {
+    bad: !done || !!warning(reply),
+    text: [reply.note || (done ? '' : `Esc detection is still ${on ? 'off' : 'on'}.`), reply.backup && `Backup saved: ${reply.backup}`].filter(Boolean).join(' '),
+  };
+});
+
 /* ---------- pieces of a screen ---------- */
 
 const heading = text => el('h2', { id: 'obTitle', tabindex: '-1' }, text);
@@ -176,6 +186,61 @@ async function loadPreview(tool) {
   sync();
 }
 
+function dayOf(ts) {
+  const date = new Date(ts), year = date.getFullYear() === new Date().getFullYear() ? undefined : 'numeric';
+  return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year });
+}
+
+// The connection check (SCHEMA.md 9.4): what has really arrived. A server that does not say gets no line.
+function received(tool) {
+  const s = info[tool], heard = s.heard;
+  if (!heard) return [];
+  const line = text => el('p', {}, text);
+  if (tool === 'claude') {
+    // before it is connected nothing can arrive, so there is nothing to wait for
+    if (!heard.hook) return isOn(tool) ? [line('No event received yet. Start a session or send a message in Claude Code.')] : [];
+    return [line(`Events received: last one ${ago(heard.hook.last)} · first on ${dayOf(heard.hook.first)}`)];
+  }
+  return [
+    (s.reading || heard.files) && line(heard.files ? `Session files: last read ${ago(heard.files.last)}` : 'Session files: nothing read yet'),
+    alertsOn() && line(heard.hook ? `Approval alerts: last hook event ${ago(heard.hook.last)}`
+      : 'Approval alerts: no hook event received yet. Choose Trust in Codex, then start a session.'),
+    alertsOn() && line(heard.ask ? `Last permission request seen ${ago(heard.ask.last)}` : 'No permission request seen yet.'),
+  ].filter(Boolean);
+}
+
+// the first Claude Code that sends a hook for Esc; versions are compared part by part, as numbers
+const ESC_SINCE = [2, 1, 335];
+function tooOld(version) {
+  if (!/^\d+\.\d+\.\d+$/.test(version)) return false;   // no version, no warning
+  const parts = version.split('.').map(Number);
+  const at = ESC_SINCE.findIndex((part, i) => parts[i] !== part);
+  return at >= 0 && parts[at] < ESC_SINCE[at];
+}
+
+// Whether pressing Esc in Claude Code is noticed (SCHEMA.md 9.5). Only said once Claude Code is connected.
+function escLines() {
+  const { interrupt, version, hooks } = info.claude;
+  if (hooks === 'missing') return [];
+  // a hook installed for a newer version stays in the file when an older one is used again
+  const outlived = interrupt === 'on' && tooOld(version);
+  const text = outlived ? `Esc detection: on. An older Claude Code (${version}) was used here recently, and it shows a warning at the start of each session because of this setting.` : {
+    on: 'Esc detection: on',
+    off: 'Esc detection: off',
+    old: `Esc detection needs Claude Code 2.1.335 or later.${version ? ` This computer has ${version}.` : ''}`,
+    unknown: 'Esc detection is off: the Claude Code version could not be read yet. It is read from recent sessions.',
+  }[interrupt];
+  if (!text) return [];
+  const control = (name, label, working, on) =>
+    doing(name, label, working, () => setEsc(on), { 'aria-label': `${busy === name ? working.replace('…', '') : label} Esc detection` });
+  return [
+    el('p', { class: 'ob-esc' }, el('span', {}, text),
+      interrupt === 'off' && control('escon', 'Turn on', 'Turning on…', true),
+      outlived && control('escoff', 'Turn off', 'Turning off…', false)),
+    el('p', { class: 'ob-small' }, 'Without it, a session you interrupt with Esc stays on “Working” until its next event.'),
+  ];
+}
+
 function card(tool) {
   const s = info[tool], t = TOOLS[tool], on = isOn(tool);
   if (!present(tool)) {
@@ -199,8 +264,10 @@ function card(tool) {
       return el('li', { class: seen.has(x) ? 'seen' : undefined }, label, seen.has(x) && el('span', { class: 'ob-sr' }, ', activity seen'));
     })),
     partial && el('p', {}, `This version listens for more. Not set up yet: ${s.missing.join(', ')}.`),
-    line && el('p', {}, line),
-    tool === 'codex' && on && el('p', {}, `Approval alerts ${alertsOn() ? 'added' : 'off'}`),
+    // the connection check says more than the one line, and takes its place
+    s.heard ? received(tool) : line && el('p', {}, line),
+    tool === 'codex' && on && !(s.heard && alertsOn()) && el('p', {}, `Approval alerts ${alertsOn() ? 'added' : 'off'}`),
+    tool === 'claude' && escLines(),
     button(!on ? `Connect ${t.name}` : partial ? 'Finish connecting' : `Manage ${t.name}`, () => go(tool, 'found')));
 }
 const installLink = tool => el('a', { href: TOOLS[tool].install, target: '_blank', rel: 'noopener noreferrer', 'data-key': 'install-' + tool }, `Install ${TOOLS[tool].name}`);
@@ -377,6 +444,8 @@ const CSS = `
 #onboarding .ob-card { display: flex; flex-direction: column; align-items: flex-start; padding: 16px; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; }
 #onboarding .ob-card p { margin-bottom: 8px; }
 #onboarding .ob-card > button { margin-top: auto; }
+#onboarding .ob-esc { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+#onboarding .ob-card .ob-esc button { padding: 2px 10px; }
 #onboarding .ob-cardhead { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 9px; width: 100%; margin-bottom: 8px; }
 #onboarding .ob-cardhead .ob-state { margin-left: auto; font-size: 12.5px; }
 #onboarding .ob-state { color: var(--muted); }
