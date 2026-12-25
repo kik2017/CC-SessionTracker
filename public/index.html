@@ -61,11 +61,12 @@ body.offline #conn { color: #1b1d21; background: var(--amber); font-weight: 700;
 #sampleBadge button { padding: 1px 8px; border-color: transparent; color: var(--text); font-weight: 400; }
 #counts { margin-left: auto; display: flex; gap: 14px; }
 .count { display: flex; align-items: center; gap: 5px; }
-.count.zero { opacity: .45; }
+.count.zero { opacity: .6; }
 
 #banner { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 7px 12px; background: var(--amber); color: #1b1d21; max-height: 30vh; overflow: auto; }
 #banner button { background: #fff6e0; border-color: #8a5f0a; color: #1b1d21; text-align: left; overflow-wrap: anywhere; }
 #banner button:hover { background: #fff; }
+#banner :focus-visible, #waitBadge :focus-visible { outline-color: #1b1d21; }
 /* the Show tab's short form of the banner, in the header */
 #waitBadge { display: flex; align-items: center; gap: 7px; padding: 2px 3px 2px 9px; background: var(--amber); color: #1b1d21; border-radius: 6px; font-weight: 600; }
 #waitBadge button { background: #fff6e0; border-color: #8a5f0a; color: #1b1d21; padding: 1px 8px; }
@@ -76,30 +77,42 @@ body.open main { margin-right: 380px; }
 #toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px; }
 #toolbar label { display: flex; align-items: center; gap: 5px; margin-right: 6px; cursor: pointer; }
 #notify { margin-left: auto; }
+#apps { display: flex; align-items: center; gap: 4px; margin-right: 6px; }
+#apps button { display: flex; align-items: center; gap: 6px; }
+#apps button[aria-pressed="true"] { background: var(--text); color: var(--bg); border-color: var(--text); font-weight: 600; }
+/* on the light, pressed chip the mark needs an edge to stand on */
+#apps button[aria-pressed="true"] .mark { box-shadow: 0 0 0 1.5px var(--bg); }
+#noAlerts { border-color: transparent; background: none; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; padding: 3px 4px; margin: 0 6px 0 -10px; }
 .empty { padding: 24px 12px; color: var(--muted); }
 
 /* One grid template for the column headings and every row, so they line up. */
 .treebox { container-type: inline-size; }
-.cols, .row { display: grid; grid-template-columns: minmax(0, 1.5fr) 160px minmax(0, 1fr) 132px 62px 54px 58px; grid-template-areas: "name status tool model elapsed own total"; column-gap: 10px; align-items: center; padding: 0 12px; }
+.cols, .row { display: grid; grid-template-columns: minmax(0, 1.5fr) 184px minmax(0, 1fr) 132px 62px 54px 58px; grid-template-areas: "name status tool model elapsed own total"; column-gap: 10px; align-items: center; padding: 0 12px; }
 .cols { color: var(--muted); font-size: 11px; line-height: 1.25; min-height: 34px; padding-top: 3px; padding-bottom: 3px; border-bottom: 1px solid var(--line); }
 /* the "~" legend sits under the two token headings it explains */
 .legend { grid-area: 2 / 6 / 3 / -1; justify-self: end; font-size: 10px; white-space: nowrap; }
 .cols > .stack { display: none; }
-.row { --pad: calc(var(--depth) * 24px); position: relative; height: 36px; cursor: pointer; border-bottom: 1px solid #262a30; white-space: nowrap; }
-.row::before { content: ""; position: absolute; left: 12px; top: 0; bottom: 0; width: var(--pad); background: repeating-linear-gradient(90deg, transparent 0 8px, var(--guide) 8px 9px, transparent 9px 24px); }
+.row { --in: var(--step, 24px); --pad: calc(var(--depth) * var(--in)); position: relative; height: 36px; cursor: pointer; border-bottom: 1px solid #262a30; white-space: nowrap; }
+.row::before { content: ""; position: absolute; left: 12px; top: 0; bottom: 0; width: var(--pad); background: repeating-linear-gradient(90deg, transparent 0 calc(var(--in) / 3), var(--guide) calc(var(--in) / 3) calc(var(--in) / 3 + 1px), transparent calc(var(--in) / 3 + 1px) var(--in)); }
 .row:hover { background: var(--hover); }
 .row.sel { background: var(--sel); }
 .row.waiting { background: #3a3120; box-shadow: inset 3px 0 var(--amber); }
 .row.waiting.sel { background: #4b3e21; }
 .row.failed { background: #261e22; box-shadow: inset 3px 0 var(--red); }
 .row.failed.sel { background: #37303a; }
-.row.done > div { opacity: .73; }
+.row.done > div { opacity: .82; }
+/* only here to show where a filtered row belongs */
+.row.dim .name { color: var(--muted); font-style: italic; }
+.row.dim .kind, .row.dim .mark, .row.dim .sicon { opacity: .5; }
+.row.dim > div { color: var(--muted); }
+.row.dim .c-tool b { color: var(--muted); }
 .row.done .sicon { opacity: .75; }
 .row > div, #runs td { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .c-name { grid-area: name; display: flex; align-items: center; gap: 6px; padding-left: var(--pad); }
 .c-status { grid-area: status; display: flex; align-items: center; gap: 5px; }
 .c-tool { grid-area: tool; color: var(--muted); }
 .c-tool b { color: var(--text); font-weight: 500; }
+.c-tool i { font-style: normal; font-size: 12px; }
 .c-model { grid-area: model; color: var(--muted); }
 .c-elapsed { grid-area: elapsed; }
 .c-own { grid-area: own; }
@@ -109,10 +122,17 @@ body.open main { margin-right: 380px; }
 .chev { width: 16px; flex: none; padding: 0; border: 0; background: none; color: var(--muted); }
 .chev:disabled { visibility: hidden; }
 .kind { display: flex; color: var(--muted); }
-.name { overflow: hidden; text-overflow: ellipsis; min-width: 40px; }
+/* Which tool: a copper circle for Claude Code, an ice rounded square for Codex. Our own marks, not logos. */
+.mark { flex: none; display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--copper); }
+.mark.codex { border-radius: 2.5px; background: var(--ice); }
+/* The name, then where it runs. The label drops out whole (it wraps out of sight) when the name needs the room. */
+.who { display: flex; flex-wrap: wrap; column-gap: 9px; min-width: 40px; height: 18px; line-height: 18px; overflow: hidden; }
+.name { overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.surface { color: var(--muted); font-size: 12px; }
 .badge { flex: none; border: 1px solid var(--amber); color: var(--amber); border-radius: 9px; padding: 0 6px; font-size: 11px; }
 .chip { flex: none; display: flex; align-items: center; gap: 2px; font-size: 11px; }
 .chip svg { width: 11px; height: 11px; }
+.words { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
 .label { flex: none; }
 .extra { overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; }
 
@@ -133,10 +153,14 @@ body.offline * { animation-play-state: paused !important; }
 /* with the drawer open: give the name the room */
 @container (max-width: 1000px) {
   .cols, .row { grid-template-columns: minmax(0, 2fr) 138px minmax(0, 1fr) 104px 58px 52px 56px; column-gap: 8px; }
+  .words:has(.extra:not(:empty)) { flex-direction: column; align-items: flex-start; gap: 0; line-height: 16px; }
+  .words .extra { max-width: 100%; font-size: 11px; }
 }
 @container (max-width: 760px) {
   .row { grid-template-columns: minmax(0, 1fr) 126px 54px 58px; grid-template-areas: "name status status total" "tool model elapsed own"; height: 50px; row-gap: 2px; align-content: center; }
   .c-tool { padding-left: calc(var(--pad) + 22px); }
+  .words:has(.extra:not(:empty)) { flex-direction: row; align-items: baseline; gap: 6px; line-height: inherit; }
+  .words .extra { font-size: 12px; }
   .cols { display: flex; justify-content: space-between; align-items: center; }
   .cols > span:not(.legend, .stack) { display: none; }
   .cols > .stack { display: block; text-align: right; }
@@ -144,7 +168,10 @@ body.offline * { animation-play-state: paused !important; }
 }
 @container (max-width: 480px) {
   .row { grid-template-columns: minmax(0, 1fr) 92px 48px 52px; column-gap: 6px; }
-  .badge .word { display: none; }
+  .badge .word, .kind { display: none; }
+  .words:has(.extra:not(:empty)) { flex-direction: column; align-items: flex-start; gap: 0; line-height: 14px; }
+  .row { --in: min(var(--step, 24px), 14px); row-gap: 0; }
+  .words .extra { font-size: 11px; }
 }
 
 #runs { width: 100%; border-collapse: collapse; table-layout: fixed; }
@@ -155,6 +182,7 @@ body.offline * { animation-play-state: paused !important; }
 #runs tr > :last-child { padding-right: 12px; }
 #runs tbody tr { cursor: pointer; }
 #runs tbody tr:hover { background: var(--hover); }
+#runs .marks { display: inline-flex; gap: 3px; margin-right: 7px; }
 .live { border: 1px solid var(--blue); color: var(--blue); border-radius: 9px; padding: 0 6px; font-size: 11px; margin-left: 2px; }
 #drawer { position: fixed; z-index: 2; top: var(--top); right: 0; bottom: 0; width: 380px; overflow-y: auto; overscroll-behavior: contain; background: var(--panel); border-left: 1px solid var(--line); padding: 12px 14px; overflow-wrap: anywhere; }
 .dhead { display: flex; gap: 10px; align-items: flex-start; }
@@ -220,7 +248,7 @@ dd.alert.failed { color: var(--red); }
       <button id="tabShow" role="tab" type="button">Show</button>
     </nav>
     <span id="conn" role="status">Connecting…</span>
-    <span id="waitBadge" role="alert" hidden><span>⚠ <b></b><span class="word"></span></span><button type="button">Show</button></span>
+    <span id="waitBadge" role="alert" hidden><span>⚠ <b></b><span class="word"></span></span><button type="button">Find session</button></span>
     <div id="sampleBox" hidden>
       <span id="sampleBadge"><span>Sample data</span><span aria-hidden="true">·</span><button id="exitSample" type="button">Exit sample</button></span>
       <button id="tourInvite" type="button" hidden>Take the tour</button>
@@ -237,6 +265,12 @@ dd.alert.failed { color: var(--red); }
 
 <main>
   <div id="toolbar">
+    <div id="apps" role="group" aria-label="Show sessions of" hidden>
+      <button type="button" data-app="all">All</button>
+      <button type="button" data-app="claude"><span class="mark"></span>Claude</button>
+      <button type="button" data-app="codex"><span class="mark codex"></span>Codex</button>
+    </div>
+    <button id="noAlerts" type="button" title="Codex sessions show as waiting only when approval alerts are on. Open Setup." hidden></button>
     <label id="finishedBox"><input type="checkbox" id="finished"> Show finished</label>
     <button id="expand" type="button">Expand all</button>
     <button id="collapse" type="button">Collapse all</button>
@@ -244,7 +278,7 @@ dd.alert.failed { color: var(--red); }
   </div>
   <div class="treebox" id="treeBox">
     <div class="cols" aria-hidden="true">
-      <span><b>Name</b></span><span>Status</span><span>Current tool</span><span>Model / effort</span><span class="num">Elapsed</span><span class="num">Own</span><span class="num">Tree total</span><span class="legend">~ estimated</span><span class="stack">Tree total<br>Own</span>
+      <span><b>Name</b></span><span>Status</span><span>Tool</span><span>Model / effort</span><span class="num">Elapsed</span><span class="num">Own</span><span class="num">Tree total</span><span class="legend">~ estimated</span><span class="stack">Tree total<br>Own</span>
     </div>
     <div id="liveTree" role="tree" aria-label="Live sessions"></div>
     <div id="snapTree" role="tree" aria-label="Run snapshot"></div>
@@ -280,14 +314,15 @@ dd.alert.failed { color: var(--red); }
   <div class="row" role="treeitem" tabindex="0">
     <div class="c-name">
       <button class="chev" type="button"></button>
+      <span class="mark" aria-hidden="true"></span>
       <span class="kind" role="img"><svg aria-hidden="true"><use/></svg></span>
-      <span class="name"></span>
+      <span class="who"><span class="name"></span><span class="surface"></span></span>
       <span class="badge">↓ <b></b><span class="word"> waiting below</span></span>
       <span class="chip working"><svg class="working" aria-hidden="true"><use href="#i-working"/></svg><b></b></span>
       <span class="chip failed"><svg aria-hidden="true"><use href="#i-failed"/></svg><b></b></span>
     </div>
-    <div class="c-status"><svg class="sicon" aria-hidden="true"><use/></svg><span class="label"></span><span class="extra"></span></div>
-    <div class="c-tool"><b></b> <span></span></div>
+    <div class="c-status"><svg class="sicon" aria-hidden="true"><use/></svg><span class="words"><span class="label"></span><span class="extra"></span></span></div>
+    <div class="c-tool"><i></i> <b></b> <span></span></div>
     <div class="c-model"></div>
     <div class="c-elapsed num"></div>
     <div class="c-own num"></div>
@@ -313,6 +348,15 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const LABEL = { working: 'Working', waiting: 'Needs input', failed: 'Failed', idle: 'Idle', done: 'Done' };
 const QUIET_MS = 10 * 60 * 1000;
 
+/* ---------- which tool ran it ---------- */
+
+const APPS = { claude: 'Claude', codex: 'Codex' };
+const SURFACES = { cli: 'Terminal', desktop: 'Desktop', vscode: 'VS Code', jetbrains: 'JetBrains', sdk: 'SDK', exec: 'exec', plugin: 'from Claude' };
+const appOf = n => (n.app === 'codex' ? 'codex' : 'claude');   // a node without the field is Claude's
+// an unknown surface is not guessed at: the tool's name stands alone
+const whereOf = n => APPS[appOf(n)] + (Object.hasOwn(SURFACES, n.surface ?? '') ? ' · ' + SURFACES[n.surface] : '');
+const appsOf = run => (run.apps?.length ? run.apps : ['claude']);
+
 function store(key, value) {
   try {
     if (value === undefined) return JSON.parse(localStorage.getItem(key));
@@ -320,7 +364,7 @@ function store(key, value) {
   } catch { return null; }
 }
 
-const newTree = (el, collapsed) => ({ el, collapsed, rows: new Map(), nodes: [], byId: new Map(), kids: new Map() });
+const newTree = (el, collapsed) => ({ el, collapsed, rows: new Map(), nodes: [], apps: new Set(), byId: new Map(), kids: new Map() });
 // the tool colours come from the one place that defines colours
 if (window.ShowTheme) {
   document.documentElement.style.setProperty('--copper', ShowTheme.copper);
@@ -331,6 +375,8 @@ const live = newTree($('#liveTree'), new Set(store('collapsed') || []));
 const snap = newTree($('#snapTree'), new Set());
 let view = 'live';               // live | history | snapshot | show
 let showFinished = store('showFinished') !== false;
+let appFilter = 'all';           // all | claude | codex
+let setup = null;                // the last reply of /api/setup, null when there is none
 let selected = null;             // node id shown in the drawer
 let lastNode = null, detail = null, detailError = '';
 let online = false, lastMessage = 0, lastAttempt = 0, stateNow = 0;
@@ -365,6 +411,7 @@ const clock = tree => tree === snap ? snapAt : online ? Date.now() : lastMessage
 
 function setNodes(tree, nodes) {
   tree.nodes = nodes;
+  tree.apps = new Set(nodes.map(appOf));
   tree.byId = new Map(nodes.map(n => [n.id, n]));
   tree.kids = new Map();
   for (const n of nodes) {
@@ -379,16 +426,25 @@ function ancestors(tree, id) {
   for (let n = tree.byId.get(id); n && !list.includes(n); n = tree.byId.get(n.parent)) list.unshift(n);
   return list;   // root first, the node itself last
 }
-const pathOf = id => ancestors(live, id).map(n => n.name).join(' › ');
+function pathOf(id) {
+  const names = ancestors(live, id).map(n => n.name);
+  if (names.length > 4) names.splice(1, names.length - 3, '…');   // a deep path keeps its two ends
+  return names.join(' › ');
+}
+
+// the filter only counts where there is something to choose between
+const filterFor = apps => (apps.size > 1 ? appFilter : 'all');
 
 function renderTree(tree) {
   const shown = new Set(), order = [];
+  const filter = filterFor(tree.apps);
+  const fits = n => filter === 'all' || appOf(n) === filter;
   const childrenOf = id => tree.kids.get(id) || [];
-  // a finished node stays if anything beneath it is unfinished, so ancestor paths survive
+  // a finished or filtered node stays if anything beneath it is shown, so ancestor paths survive
   const mark = n => {
     let below = false;
     for (const child of childrenOf(n.id)) below = mark(child) || below;
-    const keep = below || tree === snap || showFinished || n.status !== 'done';
+    const keep = below || (fits(n) && (tree === snap || showFinished || n.status !== 'done'));
     if (keep) shown.add(n.id);
     return keep;
   };
@@ -401,6 +457,10 @@ function renderTree(tree) {
   childrenOf('').forEach(mark);
   for (const root of shownChildren('')) walk(root, 0);
 
+  // a very deep tree is indented less, or its names would have no room left
+  const deepest = Math.max(0, ...order.map(([, depth]) => depth));
+  tree.el.style.setProperty('--step', Math.max(9, Math.min(24, Math.floor(192 / Math.max(1, deepest)))) + 'px');
+
   const wanted = new Set(order.map(([n]) => n.id));
   for (const [id, row] of tree.rows) {
     if (!wanted.has(id)) { row.el.remove(); tree.rows.delete(id); }
@@ -409,7 +469,7 @@ function renderTree(tree) {
   for (const [n, depth, hasKids] of order) {
     let row = tree.rows.get(n.id);
     if (!row) tree.rows.set(n.id, row = makeRow(n.id));
-    updateRow(tree, row, n, depth, hasKids);
+    updateRow(tree, row, n, depth, hasKids, !fits(n));
     const at = previous ? previous.nextSibling : tree.el.firstChild;
     if (row.el !== at) tree.el.insertBefore(row.el, at);   // rows already in place are never touched
     previous = row.el;
@@ -421,18 +481,18 @@ function makeRow(id) {
   el.dataset.id = id;
   const q = sel => $(sel, el);
   return {
-    el, chev: q('.chev'), kind: q('.kind'), kindUse: q('.kind use'), name: q('.name'), badge: q('.badge'),
+    el, chev: q('.chev'), mark: q('.mark'), surface: q('.surface'), kind: q('.kind'), kindUse: q('.kind use'), name: q('.name'), badge: q('.badge'),
     working: q('.chip.working'), failed: q('.chip.failed'),
     statusCell: q('.c-status'), icon: q('.sicon'), iconUse: q('.sicon use'), label: q('.label'), extra: q('.extra'),
-    tool: q('.c-tool'), toolName: q('.c-tool b'), toolSummary: q('.c-tool span'),
+    tool: q('.c-tool'), toolLead: q('.c-tool i'), toolName: q('.c-tool b'), toolSummary: q('.c-tool span'),
     model: q('.c-model'), elapsed: q('.c-elapsed'), own: q('.c-own'), total: q('.c-total'),
   };
 }
 
-function updateRow(tree, row, n, depth, hasKids) {
+function updateRow(tree, row, n, depth, hasKids, dim) {
   const collapsed = hasKids && tree.collapsed.has(n.id);
   row.node = n;
-  row.el.className = `row ${n.status}${n.id === selected ? ' sel' : ''}`;
+  row.el.className = `row ${n.status}${n.id === selected ? ' sel' : ''}${dim ? ' dim' : ''}`;
   row.el.style.setProperty('--depth', depth);
   row.el.setAttribute('aria-level', depth + 1);
   row.el.setAttribute('aria-selected', n.id === selected);
@@ -444,7 +504,10 @@ function updateRow(tree, row, n, depth, hasKids) {
   row.kindUse.setAttribute('href', '#i-' + n.kind);
   row.kind.title = n.kind;
   row.kind.setAttribute('aria-label', n.kind);
-  setText(row.name, n.name, n.name);
+  const where = whereOf(n);
+  row.mark.className = `mark ${appOf(n)}`;
+  setText(row.name, n.name, `${n.name}\n${where}`);
+  setText(row.surface, where);
 
   // rollup includes the node itself; badge and chips count descendants only
   const below = status => n.rollup[status] - (n.status === status ? 1 : 0);
@@ -463,6 +526,8 @@ function updateRow(tree, row, n, depth, hasKids) {
   row.icon.classList.toggle('working', n.status === 'working');
   setText(row.label, LABEL[n.status] || n.status);
 
+  // Codex writes a call down around the time it ends, so it is the last one, not one known to be running
+  setText(row.toolLead, n.tool && appOf(n) === 'codex' ? 'Last tool' : '');
   setText(row.toolName, n.tool ? n.tool.name : '');
   setText(row.toolSummary, n.tool ? n.tool.summary : '');
   row.tool.title = n.tool ? `${n.tool.name} ${n.tool.summary}` : '';
@@ -482,7 +547,7 @@ function updateTime(tree, row) {
   const n = row.node, now = clock(tree);
   setText(row.elapsed, duration((n.endedAt || now) - n.startedAt));
   const quiet = n.status === 'working' && now - n.lastEventAt > QUIET_MS;
-  const extra = n.status === 'failed' ? n.detail : quiet ? 'quiet ' + duration(now - n.lastEventAt).split(' ')[0] : '';
+  const extra = n.status === 'failed' ? n.detail : quiet ? 'no activity for ' + duration(now - n.lastEventAt).split(' ')[0] : '';
   setText(row.extra, extra);
   row.statusCell.title = [LABEL[n.status], n.detail, quiet ? extra : ''].filter(Boolean).join(' · ');
 }
@@ -539,7 +604,7 @@ function renderBanner() {
   const lead = make('strong', '');   // renderChrome writes it, as it depends on the view
   lead.dataset.text = items.length === 1 ? '1 session needs input —' : `${items.length} sessions need input`;
   const rest = items.length === 1
-    ? [make('span', items[0][1]), make('button', 'Show', items[0][0])]
+    ? [make('span', items[0][1]), make('button', 'Find session', items[0][0])]
     : items.map(([id, path]) => make('button', path, id));
   $('#banner').replaceChildren(lead, ...rest);
 }
@@ -554,7 +619,35 @@ function renderWaiting() {
 }
 $('#waitBadge button').onclick = () => { if (waitingIds.length) goTo(waitingIds[0]); };
 
+/* The All / Claude / Codex chips, and the note that says when Codex cannot report waiting. */
+function renderApps() {
+  const apps = view === 'history' ? new Set(runs.flatMap(appsOf)) : currentTree().apps;
+  $('#apps').hidden = view === 'show' || apps.size < 2;
+  for (const chip of document.querySelectorAll('#apps button')) chip.setAttribute('aria-pressed', chip.dataset.app === appFilter);
+  // about this computer, so it says nothing about the sample run
+  const codex = setup?.codex;
+  const unheard = codex && (codex.hooks === 'missing' || codex.missing?.includes('PermissionRequest'));
+  $('#noAlerts').hidden = CCDash.sample || view !== 'live' || !apps.has('codex') || !unheard;
+  setText($('#noAlerts'), apps.size > 1 ? 'no approval alerts' : 'Codex: no approval alerts');
+}
+for (const chip of document.querySelectorAll('#apps button')) {
+  chip.onclick = () => {
+    appFilter = chip.dataset.app;
+    renderTree(currentTree());
+    renderRuns();
+    renderChrome();
+  };
+}
+$('#noAlerts').onclick = () => CCDash.openSetup?.('codex');
+
+async function loadSetup() {
+  try { setup = await getJSON('/api/setup'); } catch { setup = null; }
+  renderApps();
+  return setup;
+}
+
 function renderChrome() {
+  renderApps();
   const tree = view === 'live' || view === 'snapshot';
   $('#tabLive').setAttribute('aria-selected', view === 'live');
   $('#tabHistory').setAttribute('aria-selected', view === 'history' || view === 'snapshot');
@@ -600,6 +693,9 @@ function goTo(id) {
   setView('live');
   for (const n of ancestors(live, id).slice(0, -1)) live.collapsed.delete(n.id);
   saveCollapsed();
+  const target = live.byId.get(id);
+  if (appFilter !== appOf(target)) appFilter = 'all';
+  if (target.status === 'done') $('#finished').checked = showFinished = true;   // it would be hidden otherwise
   renderTree(live);
   renderChrome();
   select(id);
@@ -670,6 +766,8 @@ function renderDrawer() {
   fill($('#dFields'), [
     ['Kind', [n.kind, n.agentType].filter(Boolean).join(' · ')],
     ['Status', [LABEL[n.status], n.detail].filter(Boolean).join(alert ? '\n' : ' · ')],
+    ['Runs in', whereOf(n)],
+    ...(n.tool ? [[appOf(n) === 'codex' ? 'Last tool' : 'Current tool', [n.tool.name, n.tool.summary].filter(Boolean).join(' ')]] : []),
     ['Model', n.model || '—'],
     ['Effort', n.effort || '—'],
     ['Link source', n.link],
@@ -728,9 +826,11 @@ async function loadRuns() {
 const runRows = new Map();
 function renderRuns() {
   const body = $('#runs tbody');
-  const wanted = new Set(runs.map(r => r.id));
+  const filter = filterFor(new Set(runs.flatMap(appsOf)));
+  const list = runs.filter(r => filter === 'all' || appsOf(r).includes(filter));
+  const wanted = new Set(list.map(r => r.id));
   for (const [id, tr] of runRows) if (!wanted.has(id)) { tr.remove(); runRows.delete(id); }
-  runs.forEach((run, i) => {
+  list.forEach((run, i) => {
     let tr = runRows.get(run.id);
     if (!tr) {
       tr = document.createElement('tr');
@@ -743,13 +843,22 @@ function renderRuns() {
     const [started, name, length, nodes, tokens, failed] = tr.children;
     setText(started, dateTime(run.startedAt));
     if (!name.firstChild) {
-      const title = document.createElement('span'), mark = document.createElement('span');
+      const title = document.createElement('span'), mark = document.createElement('span'), marks = document.createElement('span');
+      title.className = 'title';
+      marks.className = 'marks';
+      marks.setAttribute('role', 'img');
       mark.className = 'live';
       mark.textContent = 'live';
-      name.append(title, ' ', mark);   // the space lets the pill wrap instead of being clipped
+      name.append(marks, title, ' ', mark);   // the space lets the pill wrap instead of being clipped
     }
     name.lastChild.hidden = !run.open;
-    setText(name.firstChild, run.name, run.name);
+    setText($('.title', name), run.name, run.name);
+    const apps = appsOf(run), marks = name.firstChild, used = apps.map(app => APPS[app] ?? app).join(' and ');
+    if (marks.title !== used) {
+      marks.title = used;
+      marks.setAttribute('aria-label', used);
+      marks.replaceChildren(...apps.map(app => Object.assign(document.createElement('span'), { className: `mark ${app}` })));
+    }
     setText(length, duration((run.endedAt || clock(live)) - run.startedAt));
     setText(nodes, String(run.nodes));
     setText(tokens, tokenText(run.tokens.total, run.tokens.estimated));
@@ -884,6 +993,7 @@ function connect() {
   stream = new EventSource(CCDash.api('/api/stream'));
   stream.onopen = () => {
     setOnline(true);
+    loadSetup();
     stateNow = 0;   // the server may have restarted
     getJSON('/api/state').then(apply).catch(() => {});
   };
@@ -943,7 +1053,8 @@ setInterval(() => {
 }, 1000);
 
 CCDash.page = {
-  goTo, select, closeDrawer, enterSample,
+  goTo, select, closeDrawer, enterSample, loadSetup,
+  get setup() { return setup; },
   setView(next) { setView(next); if (next === 'history') loadRuns(); },
   get view() { return view; },
   get waiting() { return waitingIds; },   // ids, longest waiting first
