@@ -1495,6 +1495,25 @@ logged event".
 it out of `waiting` (the same clock the node's times use: `at` when the event has one, else `ts`;
 never before its start). It belongs to the node, whatever its kind or app.
 
+**Where a wait ends.** Claude Code sends no event when the user answers a permission prompt. The
+next thing the dashboard hears is the tool's `PostToolUse`, after the tool has run. That event's
+`tool.ms` is the tool's own run time and does not include the time the prompt was open (in real
+logs a question left open for minutes reports 0 ms). So a wait closed by a `PostToolUse` or
+`PostToolUseFailure` that carries `tool.ms` ends at that event's time minus `tool.ms`, never
+before the wait's own start: the run time of an approved command is not time spent waiting for a
+person. A wait closed by any other event ends at that event. Two limits follow, and "What each
+light means" states both:
+
+- Until the closing event arrives the node still says `waiting`, and a live clock still counts.
+  While an approved command is running, the clock on screen can therefore be ahead; it is set back
+  to the moment the tool began as soon as the tool finishes. The recorded figure never includes
+  the run time.
+- A wait whose closing event never arrives (a terminal that was killed; an Esc on a Claude Code
+  without the `Interrupt` hook, until the next prompt) counts until the next downtime.
+
+A `PermissionRequest` for a node whose wait a downtime has cut begins a new wait, although the
+node never left `waiting`: the answer to the old question may have gone unrecorded.
+
 **A wait is never counted through a downtime.** When a downtime begins, every wait then open ends,
 for counting, at the downtime's `from`. The node itself is left as it is: it still says `waiting`
 in the tree until its next event, exactly as in 0.2, because the dashboard cannot know what happened
@@ -1561,7 +1580,8 @@ An unknown run or node answers `404` with `{}`.
   "wait": { "ms": …, "count": …, "longestMs": …, "open": …, "openSince": … },   // as in /api/stats, over this scope
   "down": { "ms": …, "count": … },
   "items": [ Wait | Down, … ],      // oldest first by "from"
-  "truncated": false                // true when only the latest 500 items are given
+  "truncated": false                // true when only the latest 500 items are given. "wait" and "down"
+                                    //   are still of everything, so the listed "counted" values then add up to less
 }
 
 // Wait
