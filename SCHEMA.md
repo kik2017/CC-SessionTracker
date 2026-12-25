@@ -1795,7 +1795,8 @@ Its words come from `today` of `/api/stats`:
 - With `down.ms` of a minute or more, muted, after the rest: `dashboard off for 2 h 10 min today`.
   Its tooltip: `Waits are counted only while the dashboard is running.`
 - In sample mode the line reads `Waited for you in this sample: …`.
-- Durations: under a minute `42 s`; under an hour `47 min`; else `1 h 12 min`.
+- Durations are rounded down, never up: under a minute `42 s`; under an hour `47 min`; else
+  `1 h 12 min`.
 
 The page asks again when a snapshot arrives (at most once in 5 s) and at least once a minute, and
 while `wait.open` is true it counts on by itself between answers. The figure is the server's; the
@@ -1856,7 +1857,10 @@ button close it; focus returns to what opened it; it reads again every 5 s while
   `8 s of this overlaps an earlier wait and is counted once`.
 - **A downtime** is a row of its own in the same list, set apart: `Dashboard not running`
   (`Computer asleep`, `Before the dashboard's first record`), its two times and its length.
-- **Foot:** `Counted: 47 min`, the sum of the counted parts, which is the figure.
+- **Foot:** `Counted: 47 min 12 s`, the sum of the counted parts, which is the figure.
+- **Durations in the receipt** carry seconds below an hour, rounded down (`42 s`, `1 min 9 s`,
+  `47 min 12 s`, then `1 h 12 min`), in the head, the rows and the foot, so that a reader can add
+  the rows up and reach the foot.
 - **With `names: false`:** the node is shown as `label(node)` and the two events as their kind and
   the tool's name only (`Permission request · Bash`, `Tool finished · Bash`, `Prompt sent`,
   `Turn ended`, `Interrupted`, `Session ended`), never their text. This is the Show tab's privacy
