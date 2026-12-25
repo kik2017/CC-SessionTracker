@@ -222,7 +222,7 @@ the tool's documentation or source code and have not seen it happen.
 | Claude Code: VS Code and JetBrains | tree, tools, tokens | yes | docs: hooks run in IDE extensions; neither was tried |
 | Claude Code: Agent SDK | tree, tools, tokens, if the program loads your user settings (the default) | if it asks | docs |
 | Codex: desktop app | tree, tools, tokens | with approval alerts | session files seen; alerts from source |
-| Codex: started by Claude Code's Codex plugin | tree under its caller, tools, tokens | with approval alerts | seen: the thread, its tools and tokens; alerts from source |
+| Codex: started by Claude Code's Codex plugin | tree under its caller, tools, tokens | with approval alerts | seen: the thread under its caller, its tools and tokens; alerts from source |
 | Codex: terminal | tree, tools, tokens | with approval alerts | source |
 | Codex: editor extension | tree, tools, tokens | with approval alerts | source |
 | Codex: `codex exec` | tree, tools, tokens | with approval alerts | seen; alerts from source |
