@@ -182,8 +182,8 @@ tracking on in `Setup` or set `CCDASH_CODEX=1`.
 ---
 
 **See your first session.** Do something in Claude Code or Codex. A Claude Code session appears at
-its next event, even if it was already open. Codex sessions started today or yesterday and active in
-the last 12 hours appear a few seconds after tracking is turned on.
+its next event, even if it was already open. Codex sessions active in the last 12 hours appear a
+few seconds after tracking is turned on, if they began in the last 30 days.
 
 **Want the screen in the screenshot?** Open **Show**, choose a session
 tree and select **Brain with dendrites**, **Jarvis** and **Wide**.
@@ -236,11 +236,12 @@ and is tested on made-up ones. **Codex's approval alerts have not been tried ins
 
 - **Read from its own files.** Once you turn tracking on, in `Setup` or with `CCDASH_CODEX=1`, the
   dashboard reads the session files Codex keeps in `~/.codex` (or `CODEX_HOME`). It only reads them.
-  Threads whose last record is more than 12 hours old are not imported.
-- **Older threads can be missed.** New files are looked for under today's and yesterday's date, the
-  date a thread was started. A thread started earlier and still in use does not appear until one of
-  the approval alert hooks fires for it, such as at the end of a turn, unless the event log already
-  knows it.
+- **What appears.** A thread active in the last 12 hours is shown with its whole history. One that was
+  quiet for longer appears when it is picked up again, with its original start time and only its new
+  turns; if Codex gave it no title, it is named by its first new prompt.
+- **Long-running threads are found** without hooks: one that began up to 30 days ago appears within
+  about a minute of becoming active. One that began earlier is found only if the dashboard already
+  knows it or an approval alert hook names it.
 - **Waiting for your permission needs the hooks.** Codex does not write approval requests to its
   files. Without approval alerts a Codex session never shows as waiting, and nothing is guessed from
   silence. Codex asks you to trust new or changed hooks once: `/hooks` in the terminal,
@@ -589,7 +590,7 @@ Known limits:
   `claude` and log in first.
 - A top-level Codex session never shows as finished.
 - Without approval alerts, added and trusted, Codex never shows as waiting.
-- A Codex thread started before yesterday is [not found by tracking alone](#codex).
+- A Codex thread that began more than 30 days ago is [not found by tracking alone](#codex).
 - A replay marks only the waits still open at the end of the run.
 - Workflow agents are numbered, not named, because hooks do not carry their labels.
 - A spawned session that never starts (for example in a folder you have not trusted) shows as
@@ -769,8 +770,9 @@ $env:CCDASH_CODEX = '1'; .\cc-dashboard.cmd --open
 2. If you use `CODEX_HOME`, start the dashboard with the same value.
 3. Sessions quiet for more than 12 hours are not shown. Send a message.
 4. Check that **Show idle** is ticked: a Codex session is idle between turns.
-5. A thread started before yesterday is not found by tracking alone. Start a new one, or add approval
-   alerts: it appears when its next turn ends.
+5. A thread that began before yesterday can take about a minute to appear. One that began more than
+   30 days ago is not found by tracking alone: start a new one, or add approval alerts, and it appears
+   when its next turn ends.
 
 </details>
 
@@ -845,10 +847,20 @@ that browser.
 </details>
 
 <details>
-<summary><code>hooks install</code> or <code>hooks remove</code> says your settings or hooks file was not changed</summary>
+<summary>Connecting, <code>hooks install</code> or <code>hooks remove</code> is refused</summary>
 
-The line above that says why. If the file is not valid JSON, fix it (Claude Code needs it to be valid
-too). If it is read-only, or the disk is full, fix that. Then run the command again.
+The message says why. Nothing is changed and no new backup is left behind. For a read-only file the
+command line says:
+
+```text
+You are not allowed to change <full path of settings.json>: the file or its folder is read-only or protected. Change its permissions, then try again. (EPERM)
+Your settings file was not changed.
+```
+
+The page shows the same sentence. The code in brackets is the system's own, for bug reports. A file
+that another program holds, a folder that cannot be made and a full disk each get their own sentence.
+If the file is not valid JSON, fix it (the tool that owns it needs it to be valid too). Then try
+again.
 
 </details>
 

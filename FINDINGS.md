@@ -228,8 +228,9 @@ shared by a whole tree, so it cannot name a node (**seen**). A title is written 
 `session_index.jsonl`, and not every thread has one (**seen**). Codex also has an older mode that
 numbers no lines (**source**).
 
-The reader looks for new files under today's and yesterday's date only, so a thread started earlier is
-not found by looking alone.
+A thread stays in that folder however long it runs. So the reader looks for new files under today's and
+yesterday's date every few seconds, and goes through the folders from 2 to 30 days back once a minute.
+A thread that began longer ago is found only if the log already knows it or a hook names it.
 
 ### Can a file's time say that a session is live?
 
