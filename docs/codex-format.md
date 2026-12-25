@@ -25,7 +25,8 @@ size. Do not rely on `fs.watch` or mtime.
 { "timestamp": "2026-12-24T02:39:32.118Z", "ordinal": 0, "type": "session_meta", "payload": { … } }
 ```
 
-`ordinal` counts from 0 without gaps. Line 1 is always `session_meta`.
+`ordinal` counts from 0 without gaps. Line 1 is always `session_meta`. Codex's source also has an older
+mode that writes no `ordinal`; the reader then counts lines instead.
 
 ## Records
 
@@ -40,7 +41,7 @@ size. Do not rely on `fs.watch` or mtime.
 | `event_msg` / `item_completed` | `turn_id`, `item { type, id, … }` | seen. Item types below. Written only when the item is finished. |
 | `response_item` / `function_call` | `name`, `namespace?`, `arguments` (a JSON string), `call_id` | seen. Written before the tool runs. |
 | `response_item` / `function_call_output` | `call_id`, `output` | seen. Written after. |
-| `response_item` / `custom_tool_call`, `custom_tool_call_output` | `name`, `input` (string), `call_id`; `call_id`, `output` | seen |
+| `response_item` / `custom_tool_call`, `custom_tool_call_output` | `name`, `input` (string), `call_id`; `call_id`, `output` | seen. See "The `exec` tool" below. |
 | `response_item` / `message` | `role`, `content[]` | seen. Not used: user-role messages include text the harness injected. Take prompts from `UserMessage` items. |
 | anything else | | ignored: `reasoning` (encrypted), `compacted`, `world_state`, `thread_settings_applied`, `token_usage_record`, `agent_message`, and the rest |
 
@@ -54,6 +55,31 @@ size. Do not rely on `fs.watch` or mtime.
 | `McpToolCall` | `server`, `tool`, `status`, `result.isError` | Name only. |
 | `SubAgentActivity` | `agent_thread_id`, `kind` (`started \| interacted \| interrupted \| completed`) | A child thread's life, seen from the parent. |
 | `AgentMessage`, `Reasoning`, `CollabAgentToolCall`, `ImageView`, `ContextCompaction`, `Extension` | | Not used. |
+
+## The `exec` tool
+
+`exec` is not a shell call. Its `input` is a short JavaScript program that calls
+`tools.exec_command(...)`, `tools.apply_patch(...)` and others, so one `exec` can run several
+commands. The reader stores only the command line or the changed paths it finds in that program,
+never the program itself, and counts the `exec` as failed if any command in it failed.
+
+- Many `exec` inputs name no tool at all (123 of 192 in the files this was checked against; the cause
+  is not known). Such a call shows as `Shell` with no summary while it runs and gets its real name and
+  summary from the finished items, so a `PostToolUse` can differ from its `PreToolUse` in name and
+  summary. They share `tool.id`.
+- Items produced inside a program (`CommandExecution`, `FileChange`) carry ids of their own that do not
+  match the `call_id`; they belong to the program that is open at that moment.
+- Other tool names seen, stored by name with an empty summary: `view_image`, `write_stdin`,
+  `wait_agent`, `spawn_agent`, `list_agents`, `send_message`, `list_agent_models`, `sleep`.
+
+## Spawned threads
+
+A spawned thread's file can begin with records copied from its parent. `session_meta` then holds
+`subagent_history_start_ordinal`, the ordinal where the thread's own records begin. The copied token
+total is included in the child's totals, so the reader subtracts it.
+
+`turn_context` can arrive several records after `task_started`; a turn's model and effort are known
+only then.
 
 ## Which surface
 
@@ -84,3 +110,17 @@ Payload on stdin: `session_id`, `transcript_path` (the rollout file, or null), `
 Hooks are synchronous unless `async: true`. A new or changed hook runs only after the user trusts it
 (`/hooks` in the terminal, Settings > Hooks in the app). There is no HTTP hook type. `notify` in
 `config.toml` holds one command and the desktop app uses it, so the dashboard leaves it alone.
+
+Checked in Codex's source at tag `rust-v0.179.0`:
+
+- **Trust goes by position.** A hook's trust is stored under file, event, group index and handler
+  index, with a hash of the entry. Moving another tool's entry silently untrusts it, so the installer
+  edits its own entries in place and never reorders the file. Removing ours from in front of another
+  tool's entry leaves an empty group behind for the same reason.
+- **On Windows the command goes to the session's shell**, `powershell -NoProfile -Command` or
+  `cmd /C`. A quoted program path followed by a quoted argument is a syntax error in PowerShell, so
+  the installer writes `cmd.exe /d /c call "<node>" "<forwarder>" --app codex`, which runs in both.
+  `commandWindows` exists as an override and is not used.
+- **Unknown top-level keys make Codex ignore the whole file.** Only `hooks` and `description` are
+  allowed; the installer warns when it finds another.
+- Whether a hook is trusted cannot be read from the file. Only an event arriving proves it.
