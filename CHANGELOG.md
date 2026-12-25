@@ -5,7 +5,8 @@
 - Follows OpenAI Codex as well as Claude Code, read from Codex's own session files once you turn it on.
 - Optional Codex hooks, so a wait for your permission shows.
 - A welcome screen with a Connect button, a five-step tour and a made-up sample run.
-- Each row shows its tool and where it runs; filter by tool, and hide idle rows with `Show idle`.
+- Each row shows its tool, and a top session how it was started; filter by tool, and hide idle rows with `Show idle`.
+- The `Needs input` banner names the waiting session, however deep it is, and `View session` opens it.
 - Show tab: a strip of waiting sessions, pinning a node, tokens per tool, a gear menu and replay marks.
 - A small credit line on the page and inside the Show tab's picture.
 - A long-running Codex thread that began up to 30 days ago is found within about a minute of becoming active.
