@@ -1,7 +1,7 @@
 // The Show tab's host: canvas, animation loop, scene, HUD, controls, replay and export.
-// The contracts are SCHEMA.md sections 4 (styles), 5 (Jarvis mode panels) and 6 (colours and the
-// power budget), where 6 wins. Styles and panels get nothing
-// that could identify the work: real names stay in this file unless the viewer ticks "Show names".
+// The contracts are SCHEMA.md sections 4 (styles), 5 (Jarvis mode panels), 6 (colours and the
+// power budget) and 9 (the wait clock, exports, what may move), where the later one wins. Styles and panels
+// get nothing that could identify the work: real names stay in this file unless the viewer ticks "Show names".
 'use strict';
 (() => {
 
@@ -27,6 +27,17 @@ const HISTORY_MAX = 8000, HISTORY_KEEP = 6000;
 const IDLE_CAP = 8000;
 const PANEL_FPS = 15;     // a panel's repaints a second at Full power, unless it says otherwise
 const SETTLE = 600;       // ms a panel keeps repainting after its stamp changed, so that easings finish
+// Idle looks idle (9.12): what the host holds still when nothing works, one switch each.
+const IDLE_DOT_BEAT = false;       // true: at idle the dot before the source label breathes slowly
+const IDLE_CALLOUT_TOUR = false;   // true: at idle the callout card goes round all the agents
+const IDLE_WAIT_RING = false;      // true: at idle a waiting node's ring still pulses (a wait the feeds do not count)
+const IDLE_RATES_RUN = false;      // true: at idle the rate charts' minute slides on; false: it holds the last minute of work
+const TOUR_SECONDS = 4;            // how long the callout card stays on one of several working agents
+// ms between looks at the waits of a live tree, and while one of them is open
+const WAITS_EVERY = 60000, WAITS_OPEN = 10000;
+// a clip is recorded in the first of these the browser can do (9.9)
+const VIDEO_TYPES = ['video/mp4;codecs=avc1.640028', 'video/mp4;codecs=avc1.42E01E', 'video/mp4',
+  'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
 
 const motion = matchMedia('(prefers-reduced-motion: reduce)');
 const styles = [];
@@ -91,9 +102,11 @@ function govern(now) {
     fps: second.length,
     power, auto: powerChoice === 'auto',
   });
-  if (power !== before) renderControls();
+  if (power !== before || (ui && ui.receipt.hidden === !!window.Receipt)) renderControls();
   renderPerf();
   renderAttention();   // the waits get longer
+  // at least once a minute while live, and more often while a wait is open (9.7)
+  if (Date.now() - waitsAsked >= (waits.items.some(w => w.to === null) ? WAITS_OPEN : WAITS_EVERY)) loadWaits();
 }
 
 // The host's own figures about drawing the picture, in the gear menu: never on the canvas,
@@ -127,14 +140,30 @@ let seq = 0;
 const rootNumber = new Map();
 
 let recorder = null, wantRecord = false, wantSave = false;
-const videoType = window.MediaRecorder && HTMLCanvasElement.prototype.captureStream
-  ? ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t)) : '';
+const videoTypes = window.MediaRecorder && HTMLCanvasElement.prototype.captureStream
+  ? VIDEO_TYPES.filter(type => MediaRecorder.isTypeSupported(type)) : [];
+const fileKind = type => (type?.startsWith('video/mp4') ? 'mp4' : 'webm');
+
+// The connection, as the page tells it (9.6): until it says otherwise the server is there. `heldAt` is when it
+// was last lost, the moment the picture is held at; `snapshotAt` is when the last snapshot came.
+let online = true, heldAt = 0, snapshotAt = 0;
+const offline = () => !online && mode === 'live';
+// The counted waits of the tree on screen, from /api/waits (9.3). `key` is the choice they belong to.
+const NO_WAITS = Object.freeze({ items: [], from: 0, at: 0, wait: null, truncated: false });
+const NO_FIGURES = Object.freeze({ active: false, ms: 0, total: 0, count: 0 });
+let waits = { ...NO_WAITS, key: '' }, waitsAsked = 0, waitRequest = 0, waitingNodes = '';
 
 /* ---------- the scene ---------- */
 
 // info holds what a style must not see: data ids and real names.
 function newTree() {
-  return { root: null, list: [], events: [], info: new Map(), byData: new Map(), tags: new Map(), nextTag: 1, hud: newHud(), pinned: null };
+  return {
+    root: null, list: [], events: [], info: new Map(), byData: new Map(), tags: new Map(), nextTag: 1, hud: newHud(), pinned: null,
+    shownAt: 0,         // when its nodes were first looked at: one born after that was born on screen
+    reads: new Map(),   // data id -> the last token reading of a node that has left the tree
+    catchUp: false,     // the next look at the live nodes only takes note: what changed is already past
+    failed: false,      // its run could not be loaded
+  };
 }
 
 // what Jarvis mode remembers about one tree
@@ -173,7 +202,7 @@ function addNode(data, parent, status, quiet) {
     tokens: data.tokens?.total ?? 0, born: time, ended: ENDED.has(status) ? time : null, s: {},
   };
   tree.info.set(sn, {
-    dataId: data.id, appId: data.appId, name: data.name, next: 0, toolKey: '',
+    dataId: data.id, appId: data.appId, name: data.name, next: 0, toolKey: '', read: tree.reads.get(data.id),
     startedAt: data.startedAt, endedAt: data.endedAt, lastAt: data.startedAt, run: data.run, agent: null, toolUntil: 0,
   });
   sn.label = labelOf(sn);
@@ -189,14 +218,15 @@ function dropNode(sn) {
   if (sn.parent) sn.parent.children.splice(sn.parent.children.indexOf(sn), 1); else tree.root = null;
   const info = tree.info.get(sn);
   if (info.agent) tree.tags.set(info.dataId, info.agent.tag);   // it keeps its tag if it comes back
+  if (info.read !== undefined) tree.reads.set(info.dataId, info.read);
   tree.byData.delete(info.dataId);
   tree.info.delete(sn);
   tree.events = tree.events.filter(e => e.node !== sn);
 }
 
-function setStatus(sn, status) {
+function setStatus(sn, status, quiet) {
   if (sn.status === status) return;
-  tree.events.push({ type: 'status', node: sn, at: time, from: sn.status, to: status });
+  if (!quiet) tree.events.push({ type: 'status', node: sn, at: time, from: sn.status, to: status });
   sn.status = status;
   sn.ended = ENDED.has(status) ? sn.ended ?? time : null;
 }
@@ -220,6 +250,10 @@ function syncLive() {
   const data = subtree(choice.slice(5), liveNodes);
   if (!data.length) return;
   const first = !tree.root;   // nodes present when the tree is first shown just exist
+  // and what changed while the tab was away is not happening now: the log has it (prefill)
+  const quiet = first || tree.catchUp;
+  tree.catchUp = false;
+  if (first) tree.shownAt = Date.now();
   const wanted = new Map(data.map(d => [d.id, d]));
 
   // a placeholder that turned into a real session keeps its scene node
@@ -242,7 +276,7 @@ function syncLive() {
   for (const d of data) {
     let sn = tree.byData.get(d.id);
     const fresh = !sn;
-    if (fresh) sn = addNode(d, tree.root ? tree.byData.get(d.parent) : null, d.status, first);
+    if (fresh) sn = addNode(d, tree.root ? tree.byData.get(d.parent) : null, d.status, quiet);
     const info = tree.info.get(sn);
     info.name = d.name;
     info.appId = d.appId;
@@ -254,18 +288,20 @@ function syncLive() {
     sn.kind = d.kind;
     sn.model = shortModel(d.model);
     sn.label = labelOf(sn);
-    setStatus(sn, d.status);
+    setStatus(sn, d.status, quiet);
 
     const toolKey = d.tool ? `${d.tool.name} ${d.tool.since}` : '';
     sn.tool = toolName(d.tool);
-    if (toolKey && toolKey !== info.toolKey && !first) tree.events.push({ type: 'tool', node: sn, at: time, tool: sn.tool });
+    if (toolKey && toolKey !== info.toolKey && !quiet) tree.events.push({ type: 'tool', node: sn, at: time, tool: sn.tool });
     info.toolKey = toolKey;
 
     const total = d.tokens?.total;
     if (total !== undefined) {
-      const had = fresh && !first ? 0 : sn.tokens;
-      if (total > had && !first) tree.events.push({ type: 'tokens', node: sn, at: time, amount: total - had });
-      sn.tokens = total;
+      // A first reading is the node's whole life so far. It is a rise only for a node born while the tree was
+      // on screen (the rule of /api/run/events); for anything older it is a baseline.
+      const had = info.read ?? (!quiet && d.startedAt >= tree.shownAt ? 0 : total);
+      if (total > had && !quiet) tree.events.push({ type: 'tokens', node: sn, at: time, amount: total - had });
+      info.read = sn.tokens = total;
     }
   }
   relist();
@@ -317,7 +353,7 @@ function addHistory(history, run, shownAt) {
       record(e.ts, tagOf(sn), 'TOOL', name);
       countCall(tagOf(sn), name);
     } else if (e.type === 'tokens' && e.amount > 0) {
-      record(e.ts, tagOf(sn), 'TOKENS', '+' + Math.round(e.amount).toLocaleString('en-US'), undefined, e.amount);
+      record(e.ts, tagOf(sn), 'TOKENS', '+' + Math.floor(e.amount).toLocaleString('en-US'), undefined, e.amount);
       amounts.push(e);
     }
   }
@@ -333,18 +369,22 @@ function addHistory(history, run, shownAt) {
   fillSeries(records, amounts, shownAt);
 }
 
-// the last minute of the series, as it would have been sampled
+const anyWorking = () => tree.list.some(sn => sn.status === 'working');
+
+// the last minute of the series, as it would have been sampled; where nothing works, the last minute of work
 function fillSeries(records, amounts, shownAt) {
   const h = tree.hud, wall = performance.now(), epoch = Date.now();
-  h.second ??= Math.floor(wall / 1000);
-  const secondOf = ts => Math.floor((wall - (epoch - ts)) / 1000);
+  const last = records.at(-1)?.clock;
+  const late = IDLE_RATES_RUN || !last || anyWorking() ? 0 : shownAt - last;   // how long the window has stood
+  h.second = late ? Math.floor(wall / 1000) : h.second ?? Math.floor(wall / 1000);
+  const secondOf = ts => Math.floor((wall - (epoch - ts - late)) / 1000);
   const perSecond = list => {
     const sums = new Map();
     for (const [ts, v] of list) sums.set(secondOf(ts), (sums.get(secondOf(ts)) ?? 0) + v);
     return sums;
   };
-  const events = perSecond(records.filter(r => r.clock > shownAt - 61000).map(r => [r.clock, 1]));
-  const tokens = perSecond(amounts.filter(e => e.ts > shownAt - 121000).map(e => [e.ts, e.amount]));
+  const events = perSecond(records.filter(r => r.clock + late > shownAt - 61000).map(r => [r.clock, 1]));
+  const tokens = perSecond(amounts.filter(e => e.ts + late > shownAt - 121000).map(e => [e.ts, e.amount]));
   const eventsPerSec = [], tokensPerMin = [], buckets = [];
   for (let i = 0; i < SERIES; i++) {
     const second = h.second - SERIES + i;
@@ -358,6 +398,91 @@ function fillSeries(records, amounts, shownAt) {
   h.buckets = buckets;
   h.added += events.get(h.second) ?? 0;
   h.addedTokens += tokens.get(h.second) ?? 0;
+}
+
+/* ---------- waits (SCHEMA.md 9.3 and 9.7) ---------- */
+
+// The host takes its waits from the feed alone and never works one out from the tree's statuses.
+
+const waitQuery = key => (key.startsWith('run:') ? 'run=' + encodeURIComponent(key.slice(4)) : 'root=' + encodeURIComponent(key.slice(5)));
+
+// The counted waits of one tree, oldest first; null when they cannot be had.
+async function fetchWaits(key) {
+  try {
+    const reply = await getJSON('/api/waits?' + waitQuery(key));
+    const items = (Array.isArray(reply.items) ? reply.items : [])
+      .filter(w => w?.type === 'wait' && Number.isFinite(w.from) && (w.to === null || Number.isFinite(w.to)))
+      .sort((a, b) => a.from - b.from);
+    return { items, from: reply.from || 0, at: reply.now || Date.now(), wait: reply.wait ?? null, truncated: !!reply.truncated };
+  } catch (err) {
+    console.warn('Show: could not load the waits', err);
+    return null;
+  }
+}
+
+// asks again for the live tree on screen
+async function loadWaits() {
+  const key = choice;
+  if (!active || !online || mode !== 'live' || !key) return;
+  const request = ++waitRequest;
+  waitsAsked = Date.now();
+  const data = await fetchWaits(key);
+  if (request !== waitRequest || key !== choice || mode !== 'live' || !online) return;
+  waits = { ...(data ?? NO_WAITS), key };
+  if (!data) waitsAsked -= WAITS_EVERY - 5000;   // after a failure nothing is shown, and it asks again soon
+}
+
+// The figures at one moment: the union of the waits from the scope's start up to then.
+function waitAt(data, moment, start) {
+  let total = 0, count = 0, from = 0, to = -Infinity, covered = false;
+  for (const w of data.items) {   // oldest first
+    const began = Math.max(w.from, start);
+    if (began > moment) break;
+    if (w.to !== null && w.to <= start) continue;
+    count++;
+    if (w.to === null || w.to > moment) covered = true;
+    const end = Math.max(began, Math.min(w.to ?? moment, moment));
+    if (began > to) {
+      total += Math.max(0, to - from);
+      from = began;
+      to = end;
+    } else to = Math.max(to, end);
+  }
+  if (count) total += to - from;
+  const ms = covered ? moment - from : 0;   // the unbroken stretch that reaches this moment
+  // only the latest waits were sent: the feed's own sums say how much there really was
+  if (data.truncated && data.wait && moment >= data.at) {
+    total = Math.max(total, data.wait.ms + (covered && data.wait.open ? moment - data.at : 0));
+    count = Math.max(count, data.wait.count);
+  }
+  return Object.freeze({ active: covered, ms, total, count });
+}
+
+// The moment on screen: the real clock in live (held where it was when the server was lost), the run's own
+// clock in a replay.
+function momentNow() {
+  if (replay) return finale() ? replay.t1 : Math.round(replay.line.toReal(replay.t));
+  return offline() ? heldAt : Date.now();
+}
+
+function waitNow(moment) {
+  if (!tree.root) return NO_FIGURES;
+  const data = replay ? replay.waits : waits.key === choice ? waits : NO_WAITS;
+  const own = choice.startsWith('run:') ? replay?.t0 : tree.info.get(tree.root).startedAt;
+  return waitAt(data, moment, Math.max(data.from, own || 0));
+}
+
+// the first that applies (9.7)
+const stateOf = wait => (offline() ? 'offline' : wait.active ? 'waiting' : anyWorking() ? 'working' : 'idle');
+
+// Where a picture comes from (9.9): no setting, mode or view takes it away.
+function sourceLabel() {
+  const speed = replayRate() ?? 0, tenths = Math.floor(speed * 10) / 10;
+  const times = speed >= 0.1 ? ` ×${tenths >= 10 ? Math.floor(speed) : tenths}` : '';
+  const again = finale() ? 'REPLAY ENDED' : 'REPLAY' + times;
+  if (sampleOn()) return mode === 'replay' ? `SAMPLE · ${again}` : 'SAMPLE';
+  if (mode === 'replay') return again;
+  return online ? 'LIVE' : 'DISCONNECTED';
 }
 
 /* ---------- replay ---------- */
@@ -399,9 +524,9 @@ function timeline(times) {
 const MARKED = { failed: true, waiting: true };
 const BEFORE = 0.35;   // a jump lands this long before the moment, so that it is seen to happen
 
-// data: root first. Replayed: each node's recorded start and end, and the tool calls and token rises
-// the log holds for these runs.
-function startReplay(data, from, to, history = []) {
+// data: root first. Replayed: each node's recorded start and end, the tool calls and token rises
+// the log holds for these runs, and the waits the feed gives.
+function startReplay(data, from, to, history = [], waited = NO_WAITS) {
   const root = data[0];
   const byId = new Map(data.map(d => [d.id, d]));
   const t0 = Math.min(from, to), t1 = Math.max(from, to);
@@ -409,18 +534,32 @@ function startReplay(data, from, to, history = []) {
   const ends = d => d.endedAt && ENDED.has(d.status);
   const known = history.filter(e => byId.has(e.node) && e.ts >= t0 && e.ts <= t1
     && (e.type === 'tool' || (e.type === 'tokens' && e.amount > 0)));
-  const line = timeline([t0, t1, ...data.slice(1).map(d => within(d.startedAt)), ...data.filter(ends).map(d => within(d.endedAt)), ...known.map(e => e.ts)]);
+  const line = timeline([t0, t1, ...data.slice(1).map(d => within(d.startedAt)), ...data.filter(ends).map(d => within(d.endedAt)), ...known.map(e => e.ts),
+    ...waited.items.flatMap(w => [within(w.from), within(w.to ?? t1)])]);
 
-  // at the same moment: births, then what happened, then ends
+  // at the same moment: births, the ends of waits, what happened, the starts of waits, then ends
   const steps = [];
   const step = (kind, rank, ts, order, d, extra) => steps.push({ kind, rank, ts, at: line.toReplay(ts), order, d, ...extra });
+  // while a recorded wait lasts its node shows waiting, and so is not counted as working
+  const held = new Set();
+  waited.items.forEach((w, order) => {
+    const d = byId.get(w.node);
+    if (!d) return;
+    const start = Math.max(w.from, d.startedAt, t0), end = Math.min(w.to ?? t1, t1);
+    if (end <= start) return;
+    held.add(d);
+    step('wait', 1.5, start, order, d);
+    // one cut short by a downtime goes on showing waiting until the node is heard from again
+    if (w.to !== null && w.to < t1) step(w.cut ? 'cut' : 'resume', 0.5, end, order, d);
+  });
   data.forEach((d, order) => {
     if (d !== root) step('spawn', 0, within(d.startedAt), order, d);
     // no end recorded: the run's final status, at the end
     if (ends(d)) step('end', 2, within(d.endedAt), order, d);
     // still waiting when the run was read: it has been since then
-    else if (d.status === 'waiting' && d.waitingSince >= t0 && d.waitingSince <= t1) step('end', 2, d.waitingSince, order, d);
-    else step('end', 2, t1, order, d, { at: PLAY });
+    else if (d.status === 'waiting' && d.waitingSince >= t0 && d.waitingSince <= t1) {
+      if (!held.has(d)) step('end', 2, d.waitingSince, order, d);
+    } else step('end', 2, t1, order, d, { at: PLAY });
   });
   const gained = new Map();
   known.forEach((e, order) => {
@@ -439,10 +578,11 @@ function startReplay(data, from, to, history = []) {
     if (s.at - burst < 0.2) s.at = burst; else burst = s.at;
   }
   steps.sort(inOrder);
-  // the moments worth jumping to: agents launched, a wait that is still open, a failure
+  // the moments worth jumping to: agents launched, every wait, a failure
   const marks = [];
   for (const s of steps) {
-    const type = s.kind === 'spawn' ? 'launch' : s.kind === 'end' && s.at < PLAY && s.d.status in MARKED ? s.d.status : '';
+    const type = s.kind === 'spawn' ? 'launch' : s.kind === 'wait' ? 'waiting'
+      : s.kind === 'end' && s.at < PLAY && s.d.status in MARKED ? s.d.status : '';
     if (type && !marks.some(m => m.type === type && s.at - m.at < 0.05)) marks.push({ type, at: s.at, t: (s.at - LEAD) / (PLAY - LEAD) });
   }
 
@@ -451,7 +591,7 @@ function startReplay(data, from, to, history = []) {
   tree = newTree();
   needsReset = true;
   mode = 'replay';
-  replay = { data, byId, root, t0, t1, line, history, start, steps, marks, next: 0, t: 0, series: spanSeries(steps, line, t0, t1, root), shown: null };
+  replay = { data, byId, root, t0, t1, line, history, waits: waited, start, steps, marks, next: 0, t: 0, series: spanSeries(steps, line, t0, t1, root), shown: null };
   addNode(root, null, 'working', true).tokens = start.get(root.id);
   relist();
   renderControls();
@@ -463,7 +603,7 @@ function spanSeries(steps, line, t0, t1, root) {
   const bounds = Array.from({ length: SERIES + 1 }, (_, i) => (i === 0 ? t0 : i === SERIES ? t1 : line.toReal(LEAD + slot * i / SERIES)));
   const count = new Array(SERIES).fill(0);
   for (const s of steps) {
-    if (s.kind === 'end' && s.d.status === 'working') continue;
+    if (s.kind === 'cut' || (s.kind === 'end' && s.d.status === 'working')) continue;
     if (s.kind === 'spawn' && s.d === root) continue;
     const i = Math.floor((line.toReplay(s.ts) - LEAD) / slot * SERIES);
     count[Math.min(SERIES - 1, Math.max(0, i))]++;
@@ -478,7 +618,7 @@ function spanSeries(steps, line, t0, t1, root) {
     tokensPerMin.push(minute);
   }
   return {
-    eventsPerSec: count.map((n, i) => Math.round(n / Math.max(1, (bounds[i + 1] - bounds[i]) / 1000) * 10) / 10),
+    eventsPerSec: count.map((n, i) => Math.floor(n / Math.max(1, (bounds[i + 1] - bounds[i]) / 1000) * 10) / 10),
     tokensPerMin,
   };
 }
@@ -498,16 +638,31 @@ function stepReplay(dt) {
     const step = replay.steps[replay.next++];
     const sn = ensure(step.d);
     // a final status with no recorded moment of its own is nothing the node did
-    if (step.kind !== 'end' || step.at < PLAY) tree.info.get(sn).lastAt = step.ts;
-    if (step.kind === 'end') {
+    const info = tree.info.get(sn);
+    if (step.kind !== 'end' || step.at < PLAY) info.lastAt = step.ts;
+    const change = status => {
       const before = tree.events.length;
-      setStatus(sn, step.d.status);
+      setStatus(sn, status);
       if (tree.events.length > before) tree.events.at(-1).ts = step.ts;
+    };
+    // heard from again after a wait that a downtime cut short
+    if (info.cut && (step.kind === 'tool' || step.kind === 'tokens')) {
+      info.cut = false;
+      if (sn.status === 'waiting') change('working');
+    }
+    if (step.kind === 'end') {
+      change(step.d.status);
       sn.tool = null;
       sn.tokens = step.d.tokens?.total ?? sn.tokens;
+    } else if (step.kind === 'wait') {
+      if (!ENDED.has(sn.status)) change('waiting');
+    } else if (step.kind === 'resume') {
+      if (sn.status === 'waiting') change('working');
+    } else if (step.kind === 'cut') {
+      info.cut = true;
     } else if (step.kind === 'tool') {
       sn.tool = step.tool;
-      tree.info.get(sn).toolUntil = replay.t + 1.2;   // the log does not say when a call ended
+      info.toolUntil = replay.t + 1.2;   // the log does not say when a call ended
       tree.events.push({ type: 'tool', node: sn, at: time, tool: step.tool, ts: step.ts });
     } else if (step.kind === 'tokens') {
       sn.tokens = Math.min(step.d.tokens?.total ?? Infinity, sn.tokens + step.amount);
@@ -521,7 +676,7 @@ function stepReplay(dt) {
 // Puts the replay at `t` as if it had played to there: nothing on the way is animated.
 function seek(t) {
   const held = tree.pinned && tree.info.get(tree.pinned).dataId;
-  if (t < replay.t) startReplay(replay.data, replay.t0, replay.t1, replay.history);
+  if (t < replay.t) startReplay(replay.data, replay.t0, replay.t1, replay.history, replay.waits);
   stepReplay(Math.max(0, t - replay.t));
   agentList();
   addRecords(tree.events, Math.round(replay.line.toReal(replay.t)));
@@ -618,6 +773,7 @@ function select(key) {
   if (key.startsWith('live:')) {
     mode = 'live';
     liveDirty = true;
+    loadWaits();
   } else {
     mode = 'replay';
     loadRun(key);
@@ -628,15 +784,16 @@ function select(key) {
 async function loadRun(key) {
   try {
     const id = key.slice(4);
-    const [{ run, nodes }, history] = await Promise.all([getJSON('/api/run?id=' + encodeURIComponent(id)), fetchHistory([id])]);
+    const [{ run, nodes }, history, waited] = await Promise.all([getJSON('/api/run?id=' + encodeURIComponent(id)), fetchHistory([id]), fetchWaits(key)]);
     if (choice !== key) return;
     const root = nodes.find(n => n.id === run.root);
-    if (!root) return;
+    if (!root) throw new Error('the run has no root');
     const ids = new Set(nodes.map(n => n.id));
     const linked = nodes.map(n => (n === root || ids.has(n.parent) ? n : { ...n, parent: root.id }));
-    startReplay(subtree(root.id, linked), run.startedAt, run.endedAt ?? Date.now(), history);
+    startReplay(subtree(root.id, linked), run.startedAt, run.endedAt ?? Date.now(), history, waited ?? NO_WAITS);
   } catch (err) {
     console.error('Show: could not load the run', err);
+    if (choice === key) tree.failed = true;
   }
 }
 
@@ -645,19 +802,22 @@ const finale = () => !!replay && replay.t >= PLAY - 1e-6;
 
 // Replay button: restart, or replay the chosen live tree from its recorded starts and ends.
 async function playReplay() {
-  if (replay) return startReplay(replay.data, replay.t0, replay.t1, replay.history);
+  if (replay) return startReplay(replay.data, replay.t0, replay.t1, replay.history, replay.waits);
   if (!choice.startsWith('live:')) return loadRun(choice);
   const key = choice;
   const data = subtree(key.slice(5), liveNodes);
   if (!data.length) return;
   picked = true;
   // a live tree can span several runs of its root
-  const history = await fetchHistory([...new Set(data.map(d => d.run).filter(Boolean))]);
+  const [history, waited] = await Promise.all([fetchHistory([...new Set(data.map(d => d.run).filter(Boolean))]), fetchWaits(key)]);
   if (choice !== key || replay) return;
   const starts = data.slice(1).map(d => d.startedAt);
-  const from = starts.length ? Math.min(...starts) : data[0].startedAt;
+  let from = starts.length ? Math.min(...starts) : data[0].startedAt;
+  // from the first launch, or from the first wait where one came before it
+  const first = waited?.items.find(w => (w.to ?? Infinity) > data[0].startedAt)?.from;
+  if (first !== undefined) from = Math.max(data[0].startedAt, Math.min(from, first));
   const to = data.some(d => !d.endedAt) ? Date.now() : Math.max(...data.map(d => d.endedAt));
-  startReplay(data, from, to, history);
+  startReplay(data, from, to, history, waited ?? NO_WAITS);
 }
 
 function goLive() {
@@ -677,6 +837,7 @@ async function getJSON(path) {
 }
 
 async function loadRuns() {
+  if (!online) return;   // there is no one to ask
   const sample = sampleOn();
   try {
     const list = await getJSON('/api/runs');
@@ -695,7 +856,9 @@ function changeSource() {
   rootNumber.clear();   // the other source counts its sessions from one
   runs = [];
   runsLoaded = false;
-  if (nodesAreSample !== sampleOn()) { liveNodes = []; hasData = false; }   // the page may have sent the new ones already
+  waits = { ...NO_WAITS, key: '' };
+  waitingNodes = '';
+  if (nodesAreSample !== sampleOn()) { liveNodes = []; hasData = false; snapshotAt = 0; }   // the page may have sent the new ones already
   choice = '';
   picked = false;
   mode = 'live';
@@ -867,7 +1030,7 @@ function addRecords(events, now) {
     } else if (e.type === 'tokens') {
       record.type = 'TOKENS';
       record.amount = e.amount;
-      record.text = '+' + Math.round(e.amount).toLocaleString('en-US');
+      record.text = '+' + Math.floor(e.amount).toLocaleString('en-US');
     } else continue;
     record.seq = ++h.seq;
     added.push(record);
@@ -884,11 +1047,13 @@ function addRecords(events, now) {
 }
 
 // One sample a second of real time. What happened while the loop was stopped is only noticed when it
-// starts again, so it is logged but not counted as this second's traffic.
+// starts again, so it is logged but not counted as this second's traffic. While nothing works the window
+// stands on the last minute of work, once all that was counted is in it (9.12).
 function sampleSeries(added) {
   const h = tree.hud, wall = performance.now(), second = Math.floor(wall / 1000);
   h.second ??= second;
-  const passed = Math.min(SERIES, second - h.second);
+  const holds = !IDLE_RATES_RUN && !added.length && !h.added && !h.addedTokens && !anyWorking();
+  const passed = holds ? 0 : Math.min(SERIES, second - h.second);
   for (let i = 0; i < passed; i++) {
     h.buckets = [...h.buckets.slice(1), i ? 0 : h.addedTokens];
     h.series = {
@@ -915,8 +1080,9 @@ function pinnedLog(tag) {
   return h.pinnedLog;
 }
 
-// the pinned node, else waiting, which beats a fresh failure, which beats the four-second tour of the working agents
-function pickFocus(agents) {
+// the pinned node, else waiting, which beats a fresh failure, which beats the tour of the working agents. The
+// card goes round only while two or more work: with one it stays on it, with none it does not move by itself.
+function pickFocus(agents, state) {
   const h = tree.hud;
   if (tree.pinned) {
     const held = tree.info.get(tree.pinned).agent;
@@ -931,11 +1097,13 @@ function pickFocus(agents) {
   } else if (here(h.pin) && h.pin.status === 'failed' && time < h.pinUntil) {
     next = h.pin;
   } else {
-    const working = agents.filter(a => a.status === 'working' && a.kind !== 'workflow');
-    if (working.includes(h.focus) && time - h.focusSince < 4) next = h.focus;
+    const all = IDLE_CALLOUT_TOUR && state === 'idle';
+    const round = agents.filter(a => a.kind !== 'workflow' && (all || a.status === 'working'));
+    // a replay that has ended is at rest
+    if (round.includes(h.focus) && (finale() || time - h.focusSince < TOUR_SECONDS)) next = h.focus;
     else {
       const from = agents.indexOf(h.focus);
-      next = working.find(a => agents.indexOf(a) > from) ?? working[0] ?? null;
+      next = round.find(a => agents.indexOf(a) > from) ?? round[0] ?? null;
     }
   }
   if (next !== h.focus) { h.focus = next; h.focusSince = time; }
@@ -1031,14 +1199,15 @@ function appTotals(list) {
     .filter(({ app }) => list.some(n => n.app === app && n.kind !== 'workflow'));
 }
 
-// Called every frame in both HUD modes, so the log and the series are complete after a switch.
-function buildHud(events, dt, u, rects, safe, zoom, power) {
+// Called every frame in both HUD modes, so the log and the series are complete after a switch. `shown` is the
+// moment on screen and what follows from it: { now, wait, state, source }.
+function buildHud(events, dt, u, rects, safe, zoom, power, { now, wait, state, source }) {
   const h = tree.hud;
-  const now = replay ? Math.round(replay.line.toReal(replay.t)) : Date.now();
   const stage = rects?.stage ?? null;
   const core = coreOf(safe);
   const agents = updateAgents(now, stage, core, zoom);
-  sampleSeries(addRecords(events, now));
+  const added = addRecords(events, now);
+  if (!offline()) sampleSeries(added);   // nothing is heard from a lost server: the series stand
   if (!finale()) h.moments.finale = -Infinity;
   else if (h.moments.finale === -Infinity) h.moments.finale = time;
   if (!rects) return null;
@@ -1058,29 +1227,29 @@ function buildHud(events, dt, u, rects, safe, zoom, power) {
   const root = tree.root && tree.info.get(tree.root);
   const until = root && ENDED.has(tree.root.status) && root.endedAt ? Math.min(now, root.endedAt) : now;
   const since = replay ? replay.t0 : root?.startedAt;
-  const shown = spawnSpan(now);
+  const spread = spawnSpan(now);
   const pinned = tree.pinned && tree.info.get(tree.pinned).agent;
   if (splitTokens) totals.apps = appTotals(agents);
   return {
     time, dt, u, frame: portrait ? 'portrait' : 'wide', mode, finale: finale(), reducedMotion: motion.matches,
     palette: PALETTE, rects, zoom, power, perf,
     stageCentre: { x: stage.x + core.x, y: stage.y + core.y },
-    now, uptime: root ? Math.max(0, ((replay ? now : until) - since) / 1000) || 0 : 0,
+    now, wait, state, source, uptime: root ? Math.max(0, ((replay ? now : until) - since) / 1000) || 0 : 0,
     rate: replayRate(),
     agents, pinned, style: styleId, credit: creditBox(rects.stage, u, portrait),
     apps: appCounts(agents),
     log: pinned ? pinnedLog(pinned.tag) : h.log,
     marks: replay?.marks ?? [],
-    focus: pickFocus(agents),
+    focus: pickFocus(agents, state),
     totals,
-    series: replay ? replaySeries(shown.progress) : h.series,
+    series: replay ? replaySeries(spread.progress) : h.series,
     seriesMode: replay ? 'span' : 'rolling',
     tools: h.toolList,
     history: h.history,
     toolMatrix: toolMatrix(agents),
     models: [...models].map(([name, n]) => ({ name, count: n })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
     depths: Array.from(depths, n => n ?? 0),
-    ...shown,
+    ...spread,
     moments: { ...h.moments },
   };
 }
@@ -1119,6 +1288,7 @@ function drawPanels(hud, w, h, now, power) {
   const sx = ui.canvas.width / w, sy = ui.canvas.height / h;
   const whole = { x: 0, y: 0, w, h };
   const frameDt = hud.dt;
+  const lost = hud.state === 'offline';   // a panel is painted once to say so, and then stands
   for (const name of PANELS) {
     if (name !== 'frame') T.release(ctx);   // the nodes, over the targeting display's lines
     const panel = panels.get(name);
@@ -1135,10 +1305,11 @@ function drawPanels(hud, w, h, now, power) {
       const canvas = document.createElement('canvas');
       layers.set(name, layer = { canvas, g: canvas.getContext('2d'), key: '', at: now, atTime: time, stamp: undefined, tick: undefined, changed: time });
     }
-    const key = `${rect.x} ${rect.y} ${rect.w} ${rect.h} ${sx} ${sy}`;
+    // the source and the state are part of every layer's identity, whatever a panel's own stamp says
+    const key = `${rect.x} ${rect.y} ${rect.w} ${rect.h} ${sx} ${sy} ${hud.state} ${hud.source}`;
     const fresh = layer.key !== key;
     const fps = power === 'lite' ? Math.max(2, (panel.fps || PANEL_FPS) / 2) : panel.fps || PANEL_FPS;
-    if (fresh || now - layer.at >= 1000 / fps - 4) {
+    if (fresh || (!lost && now - layer.at >= 1000 / fps - 4)) {
       const stamp = ask(panel, 'stamp', hud), tick = ask(panel, 'tick', hud);
       if (fresh || stamp !== layer.stamp) layer.changed = time;
       // Still settling if the LAST PAINT fell inside the window: so there is always one paint after it,
@@ -1152,7 +1323,7 @@ function drawPanels(hud, w, h, now, power) {
           g.clearRect(0, 0, pw, ph);
         }
         g.setTransform(sx, 0, 0, sy, -px, -py);
-        hud.dt = fresh ? frameDt : Math.min(0.25, (now - layer.at) / 1000);
+        hud.dt = fresh || lost ? frameDt : Math.min(0.25, (now - layer.at) / 1000);
         drawPanel(g, name, panel, hud, rect);
         hud.dt = frameDt;
         layer.key = key;
@@ -1170,11 +1341,12 @@ function drawPanels(hud, w, h, now, power) {
 
 /* ---------- HUD ---------- */
 
+// Rounded down: a figure may be too low, never too high.
 function compact(n) {
-  if (n < 1000) return String(n);
-  const [unit, size] = n < 999500 ? ['K', 1e3] : n < 999.5e6 ? ['M', 1e6] : ['B', 1e9];
-  const v = n / size;
-  return (v < 100 ? v.toFixed(1).replace(/\.0$/, '') : String(Math.round(v))) + unit;
+  if (n < 1000) return String(Math.floor(n));
+  const [unit, size] = n < 1e6 ? ['K', 1e3] : n < 1e9 ? ['M', 1e6] : ['B', 1e9];
+  const tenths = Math.floor(n / (size / 10));
+  return String(tenths < 1000 ? tenths / 10 : Math.floor(tenths / 10)) + unit;
 }
 
 function duration(ms) {
@@ -1184,6 +1356,13 @@ function duration(ms) {
   if (s < 3600) return `${Math.floor(s / 60)}m ${pad(s % 60)}s`;
   if (s < 86400) return `${Math.floor(s / 3600)}h ${pad(Math.floor(s / 60) % 60)}m`;
   return `${Math.floor(s / 86400)}d ${Math.floor(s / 3600) % 24}h`;
+}
+
+// the wait clock: 00:47, or 1:02:47 from an hour
+function clockText(ms) {
+  const s = Math.floor(ms / 1000), pad = n => String(n).padStart(2, '0');
+  const minutes = pad(Math.floor(s / 60) % 60) + ':' + pad(s % 60);
+  return s < 3600 ? minutes : `${Math.floor(s / 3600)}:${minutes}`;
 }
 
 function totalsOf(list) {
@@ -1199,36 +1378,56 @@ function totalsOf(list) {
   return t;
 }
 
+// a piece of a line is text, or an app's mark
+function setPiece(p, k) {
+  ctx.font = `${p.weight || 400} ${p.size * k}px ${p.family || SANS}`;
+  ctx.letterSpacing = `${(p.space || 0) * p.size * k}px`;
+}
+const pieceWidth = (p, k) => (p.mark ? p.size * 0.7 * k : ctx.measureText(p.text).width);
+const lineWidth = (pieces, k = 1) => pieces.reduce((sum, p) => { setPiece(p, k); return sum + pieceWidth(p, k) + (p.gap || 0) * p.size * k; }, 0);
+
 // Draws pieces of differently styled text as one centred line, shrunk to fit maxWidth.
 function line(pieces, x, y, maxWidth) {
-  const set = (p, k) => {
-    ctx.font = `${p.weight || 400} ${p.size * k}px ${p.family || SANS}`;
-    ctx.letterSpacing = `${(p.space || 0) * p.size * k}px`;
-  };
-  // a piece is text, or an app's mark
-  const wide = (p, k) => (p.mark ? p.size * 0.7 * k : ctx.measureText(p.text).width);
-  const measure = k => pieces.reduce((sum, p) => { set(p, k); return sum + wide(p, k) + (p.gap || 0) * p.size * k; }, 0);
-  let k = 1, width = measure(1);
-  if (width > maxWidth) { k = maxWidth / width; width = measure(k); }
+  let k = 1, width = lineWidth(pieces);
+  if (width > maxWidth) { k = maxWidth / width; width = lineWidth(pieces, k); }
   let at = x - width / 2;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
   for (const p of pieces) {
-    set(p, k);
+    setPiece(p, k);
     at += (p.gap || 0) * p.size * k;
     ctx.globalAlpha = p.alpha ?? 1;
     p.x = at;
+    p.w = pieceWidth(p, k);
     if (p.mark) T.mark(ctx, p.mark, at + p.size * 0.35 * k, y - p.size * 0.33 * k, p.size * 0.7 * k);
     else {
       ctx.fillStyle = p.color;
       ctx.fillText(p.text, at, y);
     }
-    at += wide(p, k);
+    at += p.w;
   }
   ctx.globalAlpha = 1;
   ctx.letterSpacing = '0px';
-  return at;   // where the line ends; each piece's `x` says where it began
+  return at;   // where the line ends; each piece's `x` says where it began, `w` how wide it came out
 }
 
-function drawHud(w, h, safe, totals) {
+// a wide frame has margin around the safe box, so a line may use nearly all of it
+const roomFor = (safe, w) => safe.w * (safe.w < w - 1 ? 0.99 : 0.94);
+
+// The first words of every picture: where it comes from, on the scrim, with nothing drawn over it. The dot
+// before them is steady and takes the state's colour.
+function topLine(safe, width, source, state) {
+  const small = Math.max(9, safe.h * 0.0175);
+  const color = state === 'offline' ? T.text3 : mode === 'replay' ? T.silver
+    : state === 'waiting' ? T.status.waiting : state === 'working' ? T.status.working : T.status.idle;
+  const beat = IDLE_DOT_BEAT && state === 'idle' && !motion.matches ? 0.7 + 0.3 * Math.sin(time * 2.4) : 1;
+  line([
+    { text: '●', size: small, color, alpha: beat },
+    { text: source + ' · AI CODING SESSION', size: small, family: MONO, space: .18, gap: .7, color: PALETTE.text, alpha: .92 },
+  ], safe.x + safe.w / 2, safe.y + safe.h * 0.042, width);
+}
+
+function scrims(w, h, safe) {
   const scrim = (from, to) => {
     const g = ctx.createLinearGradient(0, from, 0, to);
     g.addColorStop(0, T.alpha(T.bg, 0.72));
@@ -1238,28 +1437,12 @@ function drawHud(w, h, safe, totals) {
   };
   scrim(0, safe.y + safe.h * 0.14);
   scrim(h, safe.y + safe.h * 0.88);
+}
 
-  // a wide frame has margin around the safe box, so the headline may use nearly all of it
-  const cx = safe.x + safe.w / 2, width = safe.w * (safe.w < w - 1 ? 0.99 : 0.94);
-  const big = Math.max(18, safe.h * 0.05), small = Math.max(9, safe.h * 0.0175), foot = Math.max(10, safe.h * 0.0203);
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'alphabetic';
-
-  if (!tree.root) {
-    const text = !choice && hasData && runsLoaded ? 'NO SESSIONS YET' : 'LOADING';
-    line([{ text, size: small, family: MONO, space: .3, color: PALETTE.text, alpha: .7 }], cx, safe.y + safe.h * 0.07, width);
-    return;
-  }
-
-  const speed = replayRate() ?? 0;
-  const rate = speed >= 0.1 ? ` ×${speed >= 9.95 ? Math.round(speed) : speed.toFixed(1).replace(/\.0$/, '')}` : '';
-  const mark = mode === 'live' ? 'LIVE' : finale() ? 'REPLAY ENDED' : 'REPLAY' + rate;
-  const blink = mode === 'live' && !motion.matches ? 0.7 + 0.3 * Math.sin(time * 2.4) : 1;
-  line([
-    { text: '●', size: small, color: mode === 'live' ? T.status.working : T.silver, alpha: blink },
-    { text: mark + ' · AI CODING SESSION', size: small, family: MONO, space: .18, gap: .7, color: PALETTE.text, alpha: .88 },
-  ], cx, safe.y + safe.h * 0.042, width);
-
+// Clean mode's figures under the top line: the headline, and the tokens by app once asked for.
+function headline(safe, width, totals) {
+  const cx = safe.x + safe.w / 2;
+  const big = Math.max(18, safe.h * 0.05), foot = Math.max(10, safe.h * 0.0203);
   const number = (text, color, gap) => ({ text, size: big, weight: 600, color, gap });
   const word = text => ({ text, size: big * 0.41, weight: 600, space: .08, gap: .36, color: PALETTE.text, alpha: .68 });
   const counter = number(totals.tokens ? compact(totals.tokens) : '—', T.copper, .55);
@@ -1275,30 +1458,134 @@ function drawHud(w, h, safe, totals) {
       { mark: app, size: foot, gap: i ? 1.6 : 0 }, figure(app.toUpperCase(), T.text2, .5), figure(tokens ? compact(tokens) : '—', T.copper, .6),
     ]), cx, safe.y + safe.h * 0.123, width);
   }
+}
 
-  let elapsed;
-  if (replay) elapsed = replay.line.toReal(replay.t) - replay.t0;
-  else {
-    const data = liveNodes.find(n => n.id === choice.slice(5));
-    elapsed = data ? (data.endedAt || Date.now()) - data.startedAt : 0;
-  }
-  const part = (text, color, gap = 0, alpha = 1) => ({ text, size: foot, family: MONO, space: .02, color, gap, alpha });
-  if (tree.pinned) {   // held on one node: its own figures instead of the run's
+// The foot of the picture: in Clean the run's figures, in both modes how long a human was waited for, where
+// that is anything. Returns where the waited figure stands, for a click on it, or null. `dense` is Jarvis's layout
+// unit, 0 in Clean: there the figure takes the panels' type, and in Portrait stands just clear of the gauges.
+function footLine(safe, width, totals, wait, moment, dense) {
+  const full = !dense;
+  const cx = safe.x + safe.w / 2, base = safe.y + safe.h * (dense && portrait ? 0.94 : 0.952);
+  const size = Math.max(10, safe.h * 0.0203, 19 * dense);
+  const part = (text, color, gap = 0, alpha = 1) => ({ text, size, family: MONO, space: .02, color, gap, alpha });
+  const dot = () => part('·', PALETTE.text, 1.1, .5);
+  const waited = wait.total >= 1000 && wait.count
+    ? part(`WAITED FOR A HUMAN ${duration(wait.total).toUpperCase()} · ${wait.count} ${wait.count === 1 ? 'WAIT' : 'WAITS'}`, T.status.waiting)
+    : null;
+  const box = y => (waited ? { x: waited.x, y: y - size, w: waited.w, h: size * 1.5 } : null);
+  let row = base;   // where the waited figure goes if it does not share the line
+
+  if (full && tree.pinned) {   // held on one node: its own figures instead of the run's
     const { agent } = tree.info.get(tree.pinned);
     line([
-      { mark: agent.app, size: foot }, part(agent.tag, T.text, .5), part(agent.model, T.text2, 1),
+      { mark: agent.app, size }, part(agent.tag, T.text, .5), part(agent.model, T.text2, 1),
       part(agent.status, T.status[agent.status], 1), part(agent.tokens ? compact(agent.tokens) + ' tokens' : '— tokens', T.copper, 1),
       part(duration(agent.elapsed * 1000), T.silver, 1),
-    ], cx, safe.y + safe.h * 0.952, width);
-    return;
+    ], cx, base, width);
+    row -= size * 1.7;
+  } else if (full) {
+    let elapsed;
+    if (replay) elapsed = moment - replay.t0;
+    else {
+      const data = liveNodes.find(n => n.id === choice.slice(5));
+      elapsed = data ? (data.endedAt || moment) - data.startedAt : 0;
+    }
+    const first = part(duration(elapsed) + ' elapsed', T.silver, 0, .9), rest = [];
+    const also = (count, what, color) => {
+      if (count) rest.push(dot(), part(`${count} ${what}`, color, 1.1));
+    };
+    if (!waited) also(totals.waiting, 'waiting', PALETTE.waiting);   // a wait the feeds do not count
+    also(totals.failed, 'failed', PALETTE.failed);
+    const shared = waited && [first, dot(), { ...waited, gap: 1.1 }, ...rest];
+    if (shared && lineWidth(shared) <= width) {
+      line(shared, cx, base, width);
+      Object.assign(waited, { x: shared[2].x, w: shared[2].w });
+      return box(base);
+    }
+    // one line would have to shrink: the waited figure takes a line of its own above the others
+    line([first, ...rest], cx, base, width);
+    row -= size * 1.7;
   }
-  const bottom = [part(duration(elapsed) + ' elapsed', T.silver, 0, .9)];
-  const also = (count, what, color) => {
-    if (count) bottom.push(part('·', PALETTE.text, 1.1, .5), part(`${count} ${what}`, color, 1.1));
-  };
-  also(totals.waiting, 'waiting', PALETTE.waiting);
-  also(totals.failed, 'failed', PALETTE.failed);
-  line(bottom, cx, safe.y + safe.h * 0.952, width);
+  if (!waited) return null;
+  if (!full) {   // Jarvis has no scrim down here
+    const wide = Math.min(width, lineWidth([waited]));
+    ctx.fillStyle = T.alpha(T.bg, 0.78);
+    ctx.beginPath();
+    ctx.roundRect(cx - wide / 2 - size * 0.7, row - size * 1.15, wide + size * 1.4, size * 1.65, size * 0.4);
+    ctx.fill();
+  }
+  line([waited], cx, row, width);
+  return box(row);
+}
+
+// While waiting: the words and the clock, just under the core, in the middle of the safe box. The digits are
+// at least 9% of the safe box's height in Portrait and 7% in Wide, fixed in width, and never ease or blink.
+let digitTall = 0;   // a digit's height as a share of its font size
+function waitClock(safe, coreY, zoom, ms, dense) {
+  const cx = safe.x + safe.w / 2, text = clockText(ms);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  if (!digitTall) {
+    ctx.font = `700 100px ${MONO}`;
+    const m = ctx.measureText('0123456789');
+    digitTall = (m.actualBoundingBoxAscent + m.actualBoundingBoxDescent) / 100 || 0.7;
+  }
+  let font = safe.h * (portrait ? 0.092 : 0.072) / digitTall;
+  ctx.font = `700 ${font}px ${MONO}`;
+  const room = safe.w * 0.9;
+  let digits = ctx.measureText(text).width;
+  if (digits > room) { font *= room / digits; digits = room; }
+  const tall = font * digitTall;
+  const words = { text: 'WAITING FOR A HUMAN', size: Math.max(10, safe.h * 0.023, 17 * dense), weight: 700, space: .12, color: T.status.waiting };
+  const pad = tall * 0.26, gap = words.size * 0.6;
+  const wide = Math.min(safe.w, Math.max(digits, Math.min(room, lineWidth([words]))) + pad * 2.4);
+  const high = pad * 2 + words.size * 0.75 + gap + tall;
+  // under the core's own mark; higher only where the foot lines need the room, and never over the core's middle
+  const top = Math.max(coreY + safe.h * 0.055 * zoom, Math.min(coreY + safe.h * 0.088 * zoom, safe.y + safe.h * 0.9 - high));
+
+  // dark enough to read on, thin enough that a node behind it, the waiting one often, still shows
+  ctx.fillStyle = T.alpha(T.bg, 0.6);
+  ctx.strokeStyle = T.alpha(T.status.waiting, 0.45);
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(cx - wide / 2, top, wide, high, pad);
+  ctx.fill();
+  ctx.stroke();
+  line([words], cx, top + pad + words.size * 0.75, room);
+  ctx.textAlign = 'center';
+  ctx.font = `700 ${font}px ${MONO}`;
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = font * 0.09;
+  ctx.strokeStyle = T.bg;
+  ctx.strokeText(text, cx, top + high - pad);
+  ctx.fillStyle = T.status.waiting;
+  ctx.fillText(text, cx, top + high - pad);
+  return { x: cx - wide / 2, y: top, w: wide, h: high };
+}
+
+// A server that is lost looks broken (9.12): the frame stands back, all but the strip that holds the source
+// label, and says so across the middle.
+function dim(w, h, keep) {
+  ctx.fillStyle = T.alpha(T.bg, 0.62);
+  ctx.beginPath();
+  ctx.rect(0, 0, w, h);
+  if (keep) ctx.rect(keep.x, keep.y, keep.w, keep.h);
+  ctx.fill('evenodd');
+}
+
+function lostServer(safe) {
+  const cx = safe.x + safe.w / 2, mid = safe.y + safe.h / 2, width = safe.w * 0.92;
+  const big = safe.h * 0.052, small = Math.max(10, safe.h * 0.019), since = Math.max(11, safe.h * 0.027);
+  const high = big + since + small + big * 1.7, top = mid - high / 2;
+  ctx.fillStyle = T.alpha(T.bg, 0.9);
+  ctx.fillRect(safe.x, top, safe.w, high);
+  ctx.fillStyle = T.status.failed;
+  ctx.fillRect(safe.x, top, safe.w, 2);
+  ctx.fillRect(safe.x, top + high - 2, safe.w, 2);
+  const at = snapshotAt ? 'NO DATA SINCE ' + new Date(snapshotAt).toLocaleTimeString('en-GB') : 'NO DATA YET';
+  line([{ text: 'DISCONNECTED', size: big, weight: 700, space: .08, color: T.status.failed }], cx, top + big * 1.4, width);
+  line([{ text: at, size: since, family: MONO, color: T.text }], cx, top + big * 1.4 + since * 1.9, width);
+  line([{ text: 'The dashboard server is not answering.', size: small, color: T.text2 }], cx, top + big * 1.4 + since * 1.9 + small * 2, width);
 }
 
 // Who made this: part of the picture, so it is in saved images, clips and full screen too. It says nothing about
@@ -1329,7 +1616,7 @@ function credit({ x, y, px, rows }) {
 /* ---------- drawing ---------- */
 
 // Canvas size in CSS pixels, and how many canvas pixels each one gets.
-let placed = '';
+let placed = '', sized = { w: 1, h: 1 };
 function fit(power) {
   const stageW = ui.stage.clientWidth, stageH = ui.stage.clientHeight;
   let w = stageW, h = stageH;
@@ -1340,6 +1627,10 @@ function fit(power) {
   }
   w = Math.max(1, w);
   h = Math.max(1, h);
+  // While a clip is recorded the picture keeps its size: an MP4 encoder cannot take a change part-way, and
+  // goes on with the old frame. Full screen or a resized window only move it.
+  if (recorder) ({ w, h } = sized);
+  else sized = { w, h };
   const dpr = window.devicePixelRatio || 1;
   let scale = Math.min(dpr, power === 'lite' ? 1.25 : 2);
   // saved images and clips are at least 1080 pixels on the short side
@@ -1348,7 +1639,7 @@ function fit(power) {
   // exactly 9:16 in portrait, so a 1080 export is 1080 x 1920
   const ph = Math.round((portrait ? pw * 16 / 9 : h * scale) / 2) * 2;
   const canvas = ui.canvas;
-  if (canvas.width !== pw || canvas.height !== ph) { canvas.width = pw; canvas.height = ph; }
+  if (!recorder && (canvas.width !== pw || canvas.height !== ph)) { canvas.width = pw; canvas.height = ph; }
   const left = Math.floor((stageW - w) / 2), top = Math.floor((stageH - h) / 2);
   const place = `${w} ${h} ${left} ${top}`;
   if (place !== placed) {
@@ -1419,7 +1710,7 @@ function leastCore(view, zoom) {
   return across / 2 / zoom * Math.max(0.6, Math.min(1, Math.sqrt(24 / (tree.list.length || 1))));
 }
 
-function drawStyle(view, safe, dt, events, totals, zoom, power) {
+function drawStyle(view, safe, dt, events, totals, zoom, power, { wait, state }) {
   const style = styles.find(s => s.id === styleId);
   const inView = () => {
     ctx.save();
@@ -1445,7 +1736,7 @@ function drawStyle(view, safe, dt, events, totals, zoom, power) {
       needsReset = false;
       instance.frame(ctx, {
         w: view.w, h: view.h, safe, zoom, time, dt, reducedMotion: motion.matches, mode, finale: finale(), root: tree.root, nodes: tree.list, pinned: tree.pinned,
-        events, totals, palette: PALETTE, power, least: leastCore(view, zoom),
+        events, totals, wait, state, palette: PALETTE, power, least: leastCore(view, zoom),
         headroom: zoom > 1 && portrait && creditBox(view, unit(view.w, view.h), true).rows > 1 ? 8 / zoom : 0,   // the credit's second line
       });
     } catch (err) {
@@ -1471,7 +1762,11 @@ function rectsFor(w, h, u) {
   return laid;
 }
 
-function draw(dt, now) {
+// Where the clock and the waited figure stand in this frame: a click on either opens the receipt.
+let hits = [];
+
+// `dt` is the animation clock's step, 0 while the server is lost; `real` is the display's, for the viewer's own acts.
+function draw(dt, now, real) {
   const power = powerNow();
   const { w, h } = fit(power);
   const jarvis = hudMode === 'jarvis';
@@ -1486,30 +1781,55 @@ function draw(dt, now) {
   agentList();   // tags, and so identity colours, before the style draws
   clean(w, h);
   const core = coreOf(safe);
-  easePin(dt);
+  easePin(real);
   const says = PICTURE + (tree.pinned ? `, held on ${tree.info.get(tree.pinned).agent.tag}` : '');
   if (says !== spoken) ui.canvas.setAttribute('aria-label', spoken = says);
+  const moment = momentNow(), wait = waitNow(moment), state = stateOf(wait);
+  const shown = { now: moment, wait, state, source: sourceLabel() };
   backdrop(w, h, view.x + core.x, view.y + core.y);
-  T.hold();
-  drawStyle(view, safe, dt, events, totals, zoom, power);
+  T.hold(state === 'idle' && !IDLE_WAIT_RING);
+  drawStyle(view, safe, dt, events, totals, zoom, power, shown);
   placedAt = { view, core, zoom, reach: Math.max(18, safe.h * 0.03 * zoom) };
-  const hud = buildHud(events, dt, u, rects, safe, zoom, power);
+  const hud = buildHud(events, dt, u, rects, safe, zoom, power, shown);
+
+  // what the host draws itself, in canvas coordinates
+  const box = { x: view.x + safe.x, y: view.y + safe.y, w: safe.w, h: safe.h };
+  const width = roomFor(box, w);
+  const empty = !choice && hasData && runsLoaded ? 'NO SESSIONS YET' : tree.failed ? 'COULD NOT LOAD THIS RUN' : 'LOADING';
+  let waited = null;
   if (!hud) {
     T.release(ctx);
     layers.clear();
     tokensAt = null;
-    drawHud(w, h, safe, totals);
-    credit(creditBox(view, u, false, true));
-    return placeCounter();
+    scrims(w, h, box);
+    if (tree.root) {
+      headline(box, width, totals);
+      waited = footLine(box, width, totals, wait, moment, 0);
+    } else line([{ text: empty, size: Math.max(9, box.h * 0.0175), family: MONO, space: .3, color: PALETTE.text, alpha: .7 }], box.x + box.w / 2, box.y + box.h * 0.07, width);
+  } else {
+    drawPanels(hud, w, h, now, power);
+    tokensAt = tree.root ? panels.get('top')?.tokensAt ?? null : null;
+    if (tree.root) waited = footLine(box, view.w * 0.9, totals, wait, moment, u);   // the stage is free beside the safe box
+    else {
+      ctx.save();
+      message(2 * (view.x + view.w / 2), 2 * (view.y + view.h / 2), empty);
+      ctx.restore();
+    }
   }
-  if (!tree.root) {
-    ctx.save();
-    message(2 * (view.x + view.w / 2), 2 * (view.y + view.h / 2), !choice && hasData && runsLoaded ? 'NO SESSIONS YET' : 'LOADING');
-    ctx.restore();
+  if (state === 'offline') {
+    const top = panels.has('top') && hud?.rects.top, out = 6 * u;
+    dim(w, h, top && { x: top.x - out, y: top.y - out, w: top.w + out * 2, h: top.h + out * 2 });
   }
-  drawPanels(hud, w, h, now, power);
-  credit(hud.credit);
-  tokensAt = tree.root ? panels.get('top')?.tokensAt ?? null : null;
+  // The source label. In Jarvis the top strip writes it from hud.source; where no panel does, the host.
+  if (!hud || !tree.root || !panels.has('top') || failedPanels.has('top')) topLine(box, width, shown.source, state);
+  hits = waited ? [waited] : [];
+  if (state === 'waiting' && wait.ms >= 1000) {
+    const at = tree.root.at;
+    const coreY = view.y + core.y + (Number.isFinite(at?.y) ? (at.y - core.y) * zoom : 0);
+    hits.push(waitClock(box, coreY, zoom, wait.ms, jarvis ? u : 0));
+  }
+  credit(hud ? hud.credit : creditBox(view, u, false, true));
+  if (state === 'offline') lostServer(box);
   placeCounter();
 }
 
@@ -1533,14 +1853,15 @@ function loop(now) {
   if (lastFrame && !wantSave && !wantRecord && now < nextDue - 3) return govern(now);
   nextDue = lastFrame && nextDue + interval > now ? nextDue + interval : now + interval;
   const gap = lastFrame ? Math.max(0, (now - lastFrame) / 1000) : 0;
-  const dt = Math.min(0.25, gap);   // styles never see a jump
+  const real = Math.min(0.25, gap);    // styles never see a jump
+  const dt = offline() ? 0 : real;     // a lost server stops the animation clock: everything on it holds still
   lastFrame = now;
   time += dt;
   // a replay keeps real time even when frames are slow, so it and its clip stay about 15 s
   if (replay) stepReplay(Math.min(1.5, gap));
   else if (liveDirty && choice.startsWith('live:')) syncLive();
   const started = performance.now();
-  draw(dt, now);
+  draw(dt, now, real);
   costs.push({ at: now, ms: performance.now() - started });
   if (wantSave) { wantSave = false; save(); }
   if (wantRecord) { wantRecord = false; record(); }
@@ -1578,21 +1899,42 @@ function save() {
   ui.canvas.toBlob(blob => blob && download(blob, 'png'), 'image/png');
 }
 
+// The browser said it could record this kind and then could not: off the list it goes, and the button says
+// what will be made instead.
+function cannotRecord(type) {
+  const at = videoTypes.indexOf(type);
+  if (at >= 0) videoTypes.splice(at, 1);
+  renderControls();
+}
+
 function record() {
+  const type = videoTypes[0];
+  if (!type) return;
   const stream = ui.canvas.captureStream(60);
+  const release = () => stream.getTracks().forEach(t => t.stop());
   const chunks = [];
+  let made;
   try {
-    recorder = new MediaRecorder(stream, { mimeType: videoType, videoBitsPerSecond: 12_000_000 });
+    made = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 12_000_000 });
+    made.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+    made.onstop = () => {
+      release();
+      if (chunks.length) download(new Blob(chunks, { type: 'video/' + fileKind(type) }), fileKind(type));
+    };
+    made.onerror = e => {
+      console.error('Show: recording failed', e.error ?? e);
+      if (!chunks.length) cannotRecord(type);
+      if (recorder === made) stopRecording();
+    };
+    made.start(1000);
   } catch (err) {
     console.error('Show: recording is not possible', err);
+    release();
+    cannotRecord(type);
+    record();   // the next kind, if there is one
     return;
   }
-  recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
-  recorder.onstop = () => {
-    stream.getTracks().forEach(t => t.stop());
-    if (chunks.length) download(new Blob(chunks, { type: 'video/webm' }), 'webm');
-  };
-  recorder.start(1000);
+  recorder = made;
   renderControls();
   renderAttention();
 }
@@ -1614,8 +1956,8 @@ const numberOf = id => {
   if (!rootNumber.has(id)) rootNumber.set(id, rootNumber.size + 1);
   return rootNumber.get(id);
 };
-function calledAs(n, roots) {
-  if (names) return n.name || 'unnamed';
+function calledAs(n, roots, named = names) {
+  if (named) return n.name || 'unnamed';
   let root = roots.find(r => r.id === n.id), list = null;
   for (let i = 0; !root && i < roots.length; i++) {
     list = subtree(roots[i].id, liveNodes);
@@ -1659,10 +2001,34 @@ function renderAttention() {
     ui.attention.hidden = !waiting.length;
   }
   waiting.forEach((n, i) => {
-    const text = duration(Date.now() - from(n));
+    const text = duration((online ? Date.now() : heldAt) - from(n));
     if (ui.waits[i].age.textContent !== text) ui.waits[i].age.textContent = text;
   });
 }
+
+/* ---------- the receipt (SCHEMA.md 9.11, public/receipt.js) ---------- */
+
+// What this tab calls a node with names off: in a past run its tag, in a live tree what the strip above calls it.
+function labelFor(nodeId) {
+  if (replay && choice.startsWith('run:')) {
+    const [root, ...rest] = replay.data;
+    if (root.id === nodeId) return 'CORE';
+    const at = rest.sort((a, b) => a.startedAt - b.startedAt).findIndex(d => d.id === nodeId);
+    return at < 0 ? 'agent' : 'A-' + String(at + 1).padStart(2, '0');
+  }
+  const node = liveNodes.find(n => n.id === nodeId);
+  if (node) return calledAs(node, liveRoots().map(r => r.node), false);
+  const sn = tree.byData.get(nodeId);
+  return (sn && tree.info.get(sn).agent?.tag) || 'agent';
+}
+
+function openReceipt() {
+  if (!window.Receipt || !choice) return;
+  const which = choice.startsWith('run:') ? { run: choice.slice(4) } : { root: choice.slice(5) };
+  window.Receipt.open(which, { names, label: labelFor });
+}
+
+const hitAt = (x, y) => !!window.Receipt && hits.some(r => x >= r.x && y >= r.y && x <= r.x + r.w && y <= r.y + r.h);
 
 /* ---------- controls ---------- */
 
@@ -1680,6 +2046,7 @@ const CSS = `
 .showbar .seg button:first-of-type { border-radius: 5px 0 0 5px; margin-left: 0; }
 .showbar .seglabel { color: var(--muted); }
 .showbar .perf { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; min-width: 15.5em; }
+.showbar .lights { color: inherit; text-underline-offset: 3px; }
 .showbar .seg button:last-of-type { border-radius: 0 5px 5px 0; }
 .showbar button[aria-pressed="true"] { background: var(--text); color: var(--bg); border-color: var(--text); font-weight: 600; }
 .showbar button.primary { background: ${T.ice}; border-color: ${T.ice}; color: ${T.bg}; font-weight: 600; }
@@ -1716,9 +2083,13 @@ function mount(container) {
   canvas.setAttribute('role', 'img');
   canvas.setAttribute('aria-label', PICTURE);
   canvas.tabIndex = 0;
-  canvas.onclick = e => { const sn = nodeAt(e.offsetX, e.offsetY); if (sn) pin(sn); };
+  canvas.onclick = e => {
+    if (hitAt(e.offsetX, e.offsetY)) return openReceipt();   // the clock or the waited figure lies over the picture
+    const sn = nodeAt(e.offsetX, e.offsetY);
+    if (sn) pin(sn);
+  };
   canvas.onpointermove = e => {
-    const cursor = nodeAt(e.offsetX, e.offsetY) ? 'pointer' : '';
+    const cursor = hitAt(e.offsetX, e.offsetY) || nodeAt(e.offsetX, e.offsetY) ? 'pointer' : '';
     if (canvas.style.cursor !== cursor) canvas.style.cursor = cursor;
   };
   const counter = button('', () => {
@@ -1741,6 +2112,8 @@ function mount(container) {
   const dense = button('Jarvis', () => setHudMode('jarvis'));
   const powers = ['auto', 'full', 'lite'].map(value => [value, button(value[0].toUpperCase() + value.slice(1), () => setPower(value))]);
   const image = button('Save image', () => { wantSave = true; });
+  const receipt = button('Waits', openReceipt);
+  receipt.title = 'The waits behind the figure: who, when and for how long';
   const clipButton = button('Record clip', () => {
     if (recorder) return stopRecording();
     if (mode === 'replay') playReplay();   // the clip holds the whole replay
@@ -1748,7 +2121,6 @@ function mount(container) {
     renderAttention();   // gone before the first frame, so the picture keeps its size throughout
   });
   clipButton.className = 'primary';
-  clipButton.hidden = !videoType;
   const full = button('Full screen', () => ui.stage.requestFullscreen().catch(err => console.error('Show: full screen refused', err)));
   full.hidden = !document.fullscreenEnabled;
   const stage = element('div', { className: 'showstage' }, canvas, counter);
@@ -1764,7 +2136,8 @@ function mount(container) {
   };
   const seg = (title, ...buttons) => element('span', { className: 'seg', title }, ...buttons);
   // the gear: what is set once and then left alone
-  const settings = group('Settings', element('span', { className: 'seglabel', textContent: 'Power' }), seg('', ...powers.map(([, b]) => b)), perfText);
+  const lights = element('a', { className: 'lights', href: '/lights', target: '_blank', rel: 'noopener', textContent: 'What each light means' });
+  const settings = group('Settings', element('span', { className: 'seglabel', textContent: 'Power' }), seg('', ...powers.map(([, b]) => b)), perfText, lights);
   settings.className = '';
   settings.id = 'showSettings';
   settings.hidden = true;
@@ -1779,12 +2152,14 @@ function mount(container) {
   document.addEventListener('pointerdown', e => { if (!gear.contains(e.target)) openSettings(false); });
   document.addEventListener('keydown', onKey);
   const bar = element('div', { className: 'showbar' },
-    group('Session', pick, seg('', live, again)),
+    group('Session', pick, seg('', live, again), receipt),
     group('Look', style, seg('HUD', plain, dense), seg('Frame', wide, tall), element('label', {}, showNames, ' Show names')),
     group('Capture', image, clipButton, full, gear));
   document.head.append(element('style', { textContent: CSS }));
   container.append(bar, attention, stage);
-  ui = { canvas, stage, attention, waits: [], counter, gearButton, settings, style, pick, live, again, wide, tall, plain, dense, powers, clipButton, perf: perfText };
+  ui = { canvas, stage, attention, waits: [], counter, gearButton, settings, style, pick, live, again, receipt, wide, tall, plain, dense, powers, clipButton, perf: perfText };
+  // public/receipt.js loads after this file: its button shows once it is there
+  addEventListener('DOMContentLoaded', renderControls);
   ctx = canvas.getContext('2d');
   document.addEventListener('visibilitychange', () => (document.hidden ? halt() : run()));
   window.CCDash?.onSample?.(changeSource);
@@ -1860,14 +2235,20 @@ function renderControls() {
   ui.again.title = mode === 'replay' ? 'Play again. Left and right arrow: to the launch, wait or failure before or after' : '';
   ui.wide.setAttribute('aria-pressed', !portrait);
   ui.tall.setAttribute('aria-pressed', portrait);
+  ui.wide.disabled = ui.tall.disabled = !!recorder;   // a recording keeps its shape
   ui.plain.setAttribute('aria-pressed', hudMode === 'clean');
   ui.dense.setAttribute('aria-pressed', hudMode === 'jarvis');
   for (const [value, el] of ui.powers) {
     el.setAttribute('aria-pressed', powerChoice === value);
     if (value === 'auto') el.title = powerChoice === 'auto' ? 'Auto: now ' + (autoPower === 'full' ? 'Full' : 'Lite') : 'Follow how fast this device draws';
   }
-  ui.clipButton.textContent = recorder ? '■ Stop recording' : 'Record clip';
+  ui.receipt.hidden = !window.Receipt;
+  ui.receipt.disabled = !choice;
+  const kind = videoTypes.length ? ` (${fileKind(videoTypes[0]) === 'mp4' ? 'MP4' : 'WebM'})` : '';
+  ui.clipButton.textContent = recorder ? '■ Stop recording' : 'Record clip' + kind;
   ui.clipButton.classList.toggle('recording', !!recorder);
+  ui.clipButton.disabled = !recorder && !videoTypes.length;
+  ui.clipButton.title = ui.clipButton.disabled ? 'This browser cannot record video from the page. Save image still works.' : '';
   if (choice) ui.pick.value = choice;
   renderAttention();
 }
@@ -1925,8 +2306,25 @@ window.Show = {
     nodesAreSample = sampleOn();
     hasData = true;
     liveDirty = true;
+    snapshotAt = Date.now();
     settleChoice(false);
+    // the waits are asked for again whenever which nodes are waiting changes
+    const waiting = nodes.filter(n => n.status === 'waiting').map(n => `${n.id} ${n.waitingSince} ${n.lastEventAt}`).join();
+    if (waiting !== waitingNodes) { waitingNodes = waiting; loadWaits(); }
     if (active) renderAttention();
+  },
+  // The page says when the stream to the server is lost, and when a snapshot has arrived again (9.6).
+  setOnline(on) {
+    if (!!on === online) return;
+    online = !!on;
+    if (!online) heldAt = Date.now();
+    else {
+      waits = { ...NO_WAITS, key: '' };   // what was read before may have run on through the gap
+      loadWaits();
+      // what changed while it was lost is not this second's traffic: take note of it, and read the log again
+      if (mode === 'live' && tree.root) { tree.catchUp = true; prefill(); }
+    }
+    renderAttention();
   },
   setActive(on) {
     if (!ui || on === active) return;
@@ -1934,10 +2332,12 @@ window.Show = {
     clearInterval(refresh);
     if (on) {
       liveDirty = true;
+      tree.catchUp = !!tree.root;
       settleChoice(true);
       prefill();   // the same tree as before: fetch what happened while the tab was away
       renderControls();
       loadRuns();
+      loadWaits();
       refresh = setInterval(loadRuns, 10000);
       run();
     } else {

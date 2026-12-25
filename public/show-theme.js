@@ -79,14 +79,15 @@ function mark(ctx, name, x, y, size, color = app[name] ?? app.claude) {
 // differs by form as well as colour, so it reads in greyscale: whole when working or done, heavy and slowly
 // pulsing when waiting, in three pieces when failed, dashed when idle.
 const RIM = 1.54, REACH = 2.3, TWO = -Math.PI / 6, TAU = Math.PI * 2;
-let held = null;
+let held = null, calm = false;
 function node(ctx, { app: name, status: state }, x, y, r, { time = 0, still = false, alpha: a = 1 } = {}) {
-  if (held) held.push([ctx.getTransform(), name, state, x, y, r, time, still, a]);
-  else paintNode(ctx, name, state, x, y, r, time, still, a);
+  if (held) held.push([ctx.getTransform(), name, state, x, y, r, time, still || calm, a]);
+  else paintNode(ctx, name, state, x, y, r, time, still || calm, a);
   return r * REACH;
 }
-// The host holds a frame's nodes back until everything that would run across them is painted.
-const hold = () => { held = []; };
+// The host holds a frame's nodes back until everything that would run across them is painted. `quiet`: nothing
+// in this frame's tree works, so no waiting rim pulses either (SCHEMA.md 9.12: idle looks idle).
+const hold = (quiet = false) => { held = []; calm = quiet; };
 function release(ctx) {
   const nodes = held;
   held = null;
