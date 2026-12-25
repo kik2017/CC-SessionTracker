@@ -1750,8 +1750,8 @@ So the centrepiece has three states a viewer can tell apart, and a fourth when t
 |---|---|---|
 | `working` | ice; steady motion, and a pulse for each real event at its node | sessions are working |
 | `waiting` | yellow, with the clock; still apart from a slow even pulse, unless others still work | a session is waiting for a person |
-| `idle` | ice; the heartbeat of 9.12 rule 2 and nothing else | the tracker is on and connected; nothing is running |
-| `offline` | held still and dimmed, no heartbeat, under `DISCONNECTED` | the page has lost its server |
+| `idle` | ice; the heartbeat of 9.12 rule 2 and nothing else | nothing is working |
+| `offline` | the whole frame held still and dimmed, under `DISCONNECTED` | the page has lost its server |
 
 **The receipt.** Clicking the clock or the foot's waited figure opens the receipt of 9.11 for the
 same scope. The toolbar's Session group gets a `Waits` button that does the same, so it can be
@@ -1856,10 +1856,11 @@ differ. They are what "every light has a reason" means in code.
    blinks, flashes or counts, and nothing reads as activity. This holds in every power mode and for
    the 3D panels' cameras. One thing is allowed, by the owner's ruling: **the heartbeat.** In a live
    view the centrepiece's glow rises and falls slowly, one cycle in 5 s or more, by a small amount,
-   in its ice colour, with nothing travelling. It has a reason: it means the tracker is on and
-   connected to its server. It must be plainly slower and calmer than anything real work does, so
-   the two cannot be confused in a clip. It stops the moment the page loses the server (rule 5), it
-   is not drawn in a replay, and with `reducedMotion` the glow is steady.
+   in its ice colour, with nothing travelling. It is a resting animation: it shows that nothing is
+   working, and claims nothing else. It must be plainly slower and calmer than anything real work
+   does, so the two cannot be confused in a clip. It is not drawn in a replay, and with
+   `reducedMotion` the glow is steady. It is not a sign of the connection: while the page is
+   `offline` the whole frame is held still (rule 5), the heartbeat with it, like everything else.
 3. **Working.** While it is `working`, steady ambient motion in the centrepiece is allowed: it says
    that something is working, which is true. A discrete signal (a pulse along a link, a flash, a
    burst, a particle sent somewhere) happens only for a real event of that kind, at that node.
