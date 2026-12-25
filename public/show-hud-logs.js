@@ -1,5 +1,6 @@
 // Jarvis mode's two log panels: EVENT STREAM (logMain) and NODE SNAPSHOTS (logSnap), SCHEMA.md
-// sections 5 and 6. Every row is one hud.log record, or one agent of hud.agents as it was when sampled.
+// sections 5 and 6. Every row is one hud.log record, or one agent of hud.agents as it was when something
+// about it changed. Nothing here moves without one or the other (9.12).
 'use strict';
 (() => {
 
@@ -12,12 +13,21 @@ const SAMPLE_EVERY = 1.6, FILL_EVERY = 0.5;   // the faster pace while the panel
 const SAMPLE_ROWS = 14;
 const BACKLOG_COUNT = 20, BACKLOG_AGE = 10000;   // records this many, or this old (ms), are history
 const GAP_CAP = 5000;   // ms: longer quiet stretches are squeezed in the density strip
+// false: with no node working, the snapshot lines still owed are written at once, so the panel is still.
+// true: they arrive one by one, at the same pace as while work goes on.
+const SNAPSHOTS_PACED_AT_IDLE = false;
 
 const number = new Intl.NumberFormat('en-US');
 const two = n => String(n).padStart(2, '0');
 const unit = v => Math.min(1, Math.max(0, v));
 const clip = (text, max) => (text.length > max ? text.slice(0, Math.max(0, max - 1)) + '…' : text);
 const statusColor = status => T.status[status] ?? T.status.idle;
+
+// What the tree is doing (9.7); worked out from the totals until the host says.
+const stateOf = hud => hud.state ?? (hud.totals.waiting ? 'waiting' : hud.totals.working ? 'working' : 'idle');
+// Something is working: in a wait too, as long as another node still is.
+const moving = hud => { const state = stateOf(hud); return !hud.finale && (state === 'working' || (state === 'waiting' && hud.totals.working > 0)); };
+const paced = hud => SNAPSHOTS_PACED_AT_IDLE || moving(hud);
 
 function clockText(ms) {
   const d = new Date(ms);
@@ -219,7 +229,7 @@ function drawDensity(ctx, hud, rect, g, width) {
 }
 
 const newestSeq = log => (log.length ? log[log.length - 1].seq : -1);
-const common = hud => `${hud.frame}|${hud.mode}|${hud.power}|${hud.finale}|${hud.reducedMotion}|${hud.focus?.tag ?? ''}|${hud.pinned?.tag ?? ''}`;
+const common = hud => `${stateOf(hud)}|${moving(hud)}|${hud.frame}|${hud.mode}|${hud.power}|${hud.finale}|${hud.reducedMotion}|${hud.focus?.tag ?? ''}|${hud.pinned?.tag ?? ''}`;
 
 Show.panel('logMain', {
   fps: 10,
@@ -335,12 +345,13 @@ Show.panel('logMain', {
 
 const samples = feed();   // never told of arrivals: a new line simply appears, in one repaint
 let lines = [], sampledAt = -Infinity, sampledIndex = -1, sampleCount = 0;
-let sampled = new WeakMap();   // the status each agent had in its newest line
+let sampled = new WeakMap();   // each agent as it was in its newest line
 let snapPin = null;            // the one agent the panel is about while it is pinned
 
 const isActive = a => a.status === 'working' || a.status === 'waiting';
+const remember = a => sampled.set(a, { changed: a.changedAt, status: a.status, tool: a.tool, tokens: a.tokens });
 function snapshot(agent) {
-  sampled.set(agent, agent.status);
+  remember(agent);
   return {
     agent,
     tag: agent.tag,
@@ -352,15 +363,22 @@ function snapshot(agent) {
   };
 }
 
-// The agents still to be written about: the busy ones, and any whose status has changed since its last
-// line. With nothing left the panel comes to rest.
-const pending = hud => hud.agents.filter(a => (!hud.pinned || a === hud.pinned) && (isActive(a) || sampled.get(a) !== a.status));
+// There is something new to write about an agent: another status, a tool it has started, or more tokens.
+// (A tool that only ends is no news: a replay has no record of that moment.)
+function changed(a) {
+  const was = sampled.get(a);
+  return !was || (was.changed !== a.changedAt && (!!a.tool || a.status !== was.status || a.tokens !== was.tokens));
+}
+// The agents still to be written about. With none left the panel comes to rest.
+const pending = hud => hud.agents.filter(a => (!hud.pinned || a === hud.pinned) && changed(a));
 
 function isDue(hud) {
   if (!hud.agents.length) return false;
   if (!lines.length) return true;
+  if (!pending(hud).length) return false;
+  if (!paced(hud)) return true;   // nothing works: what is left is written at once, and then it is still
   const pace = lines.length < SAMPLE_ROWS ? FILL_EVERY : SAMPLE_EVERY;
-  return (hud.time - sampledAt >= pace || hud.time < sampledAt) && pending(hud).length > 0;
+  return hud.time - sampledAt >= pace || hud.time < sampledAt;
 }
 
 function sample(hud) {
@@ -369,12 +387,17 @@ function sample(hud) {
   sampleCount++;
   if (!lines.length) {
     // a new tree: the panel starts with one line for every agent, the busy ones at the bottom
-    lines = [...agents.filter(a => !isActive(a)), ...agents.filter(isActive)]
-      .filter(a => !hud.pinned || a === hud.pinned).slice(-20).map(snapshot);
+    const all = [...agents.filter(a => !isActive(a)), ...agents.filter(isActive)].filter(a => !hud.pinned || a === hud.pinned);
+    all.forEach(remember);
+    lines = all.slice(-20).map(snapshot);
     return;
   }
-  // afterwards one line about the next of them, in turn
   const pool = pending(hud);
+  if (!paced(hud)) {
+    lines = [...lines, ...pool.map(snapshot)].slice(-20);
+    return;
+  }
+  // otherwise one line about the next of them, in turn
   const agent = pool.find(a => agents.indexOf(a) > sampledIndex) ?? pool[0];
   sampledIndex = agents.indexOf(agent);
   lines = [...lines.slice(-19), snapshot(agent)];
@@ -399,11 +422,13 @@ Show.panel('logSnap', {
     }
     if (isDue(hud)) sample(hud);
 
-    const active = hud.totals.working + hud.totals.waiting;
+    const { working, waiting } = hud.totals;
+    // an agent that only waits for the viewer is not called active
+    const busy = working ? `${working + waiting} ACTIVE` : waiting ? `${waiting} WAITING` : '';
     ctx.save();
     const g = panelHead(ctx, hud, rect, {
       label: 'NODE SNAPSHOTS', noteColor: T.text2,
-      note: hud.pinned ? `ONLY ${hud.pinned.tag}` : active ? `${active} ACTIVE` : hud.agents.length ? `${hud.agents.length} NODES` : '',
+      note: hud.pinned ? `ONLY ${hud.pinned.tag}` : busy || (hud.agents.length ? `${hud.agents.length} NODES` : ''),
       live: false, maxRows: SAMPLE_ROWS, reserve: 0,
     });
     const { ch, right } = g;
