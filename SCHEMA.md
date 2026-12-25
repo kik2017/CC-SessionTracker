@@ -1547,6 +1547,11 @@ than 256 KB of later writing has pushed out of reach.
 A `PermissionRequest` for a node whose wait a downtime has cut begins a new wait, although the
 node never left `waiting`: the answer to the old question may have gone unrecorded.
 
+**A waiting node whose stay is no longer counted** (a downtime cut it) is marked in the snapshot:
+the Node of section 3 gains `"waitCut": true`, present only then. The tree still says `waiting`,
+but the dashboard cannot vouch for how long: the Show tab's waiting strip writes `since 20:41` for
+such a node in place of an age, because an age would count the time the dashboard was away.
+
 **A wait is never counted through a downtime.** When a downtime begins, every wait then open ends,
 for counting, at the downtime's `from`. The node itself is left as it is: it still says `waiting`
 in the tree until its next event, exactly as in 0.2, because the dashboard cannot know what happened
@@ -1589,7 +1594,9 @@ on a log of 100,000 events. With `sample=1` they answer from the sample's state.
     "down": {
       "ms": 7200000,         // time in the period that was not recorded: the downtimes of 9.1, plus the
                              //   part of the period before the log's first event
-      "count": 2             // how many separate stretches that was
+      "count": 2,            // how many separate stretches that was
+      "beforeMs": 0          // the part of "ms" that lies before the log's first event: the dashboard was
+                             //   not stopped then, it had never run. 0 when the log began before the period.
     }
   }
 }
@@ -1826,8 +1833,12 @@ Its words come from `today` of `/api/stats`:
 
 - `Waited for you today: 47 min`, then muted `3 waits · longest 21 min`.
 - No waits: `Nothing has waited for you today.`
-- With `down.ms` of a minute or more, muted, after the rest: `dashboard off for 2 h 10 min today`.
-  Its tooltip: `Waits are counted only while the dashboard is running.`
+- With real downtime (`down.ms` minus `down.beforeMs`) of a minute or more, muted, after the rest:
+  `dashboard off for 2 h 10 min today`. Its tooltip: `Waits are counted only while the dashboard is
+  running.`
+- With `down.beforeMs` above zero, muted: `recording since 14:02` (the local time of the log's
+  first event), in place of counting that stretch as "off". A new user must not be told on their
+  first day that the dashboard was off for hours before they had it.
 - In sample mode the line reads `Waited for you in this sample: …`.
 - Durations are rounded down, never up: under a minute `42 s`; under an hour `47 min`; else
   `1 h 12 min`.
