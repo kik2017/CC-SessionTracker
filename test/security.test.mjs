@@ -280,6 +280,26 @@ test('no input makes redaction slow', () => {
   }
 });
 
+test('nothing but a version number is taken from a session file', () => {
+  const [claude, dir] = [temp(), temp()];
+  const folder = path.join(claude, 'projects', 'made-up');
+  fs.mkdirSync(folder, { recursive: true });
+  const lines = [
+    { version: '2.1.400', message: { content: 'made-up words, token=abc123' } },
+    { version: '2.1.1\nmade-up words' }, { version: '1.0.0 made-up words' }, { version: ['1.0.1'] },
+  ];
+  fs.writeFileSync(path.join(folder, 's.jsonl'), lines.map(l => JSON.stringify(l)).join('\n'));
+  const env = { ...process.env, CCDASH_SETTINGS: path.join(dir, 'settings.json'), CLAUDE_CONFIG_DIR: claude };
+  delete env.CCDASH_PORT;
+  for (const mode of ['show', 'install']) {
+    const result = spawnSync(process.execPath, [path.join(root, 'hooks.mjs'), mode], { env, encoding: 'utf8', timeout: 20_000 });
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stdout + result.stderr, /made-up words|abc123/);
+  }
+  assert.doesNotMatch(fs.readFileSync(env.CCDASH_SETTINGS, 'utf8'), /made-up words|abc123|2\.1\.400/);
+  assert.deepEqual(fs.readdirSync(dir), ['settings.json'], 'nothing is kept');
+});
+
 // ---- the settings file is replaced whole or not at all ----
 
 const ORIGINAL = `${JSON.stringify({ model: 'x', permissions: { allow: ['Read'] } }, null, 2)}\n`;
@@ -292,7 +312,8 @@ function hooksWith(breakage, mode, file) {
     fs.writeFileSync(preload, `import fs from 'node:fs';\n${breakage}\n`);
     args = ['--import', pathToFileURL(preload).href, ...args];
   }
-  const env = { ...process.env, CCDASH_SETTINGS: file };
+  // install reads Claude Code's session files to learn its version: never the real ones
+  const env = { ...process.env, CCDASH_SETTINGS: file, CLAUDE_CONFIG_DIR: temp() };
   delete env.CCDASH_PORT;
   return spawnSync(process.execPath, args, { env, encoding: 'utf8', timeout: 20_000 });
 }
