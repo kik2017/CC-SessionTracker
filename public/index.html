@@ -261,6 +261,8 @@ dd.alert.failed { color: var(--red); }
   /* even on three lines the strip stays under 64 px */
   #waitStrip { padding-top: 4px; }
   #waitTimer { padding: 3px 9px; line-height: 1.3; column-gap: 10px; }
+  /* smaller, so that the two notes about what was not recorded share a line */
+  #waitTimer .more { font-size: 12px; }
   header { gap: 8px; }
   .count .word, #waitBadge .word { display: none; }
   #counts { gap: 8px; }
@@ -845,7 +847,7 @@ function goTo(id) {
 // on by itself while the server said a wait was open.
 const ASK_GAP = 5000, ASK_EVERY = 30000;
 const COUNT_ON = 45000;          // an older answer is not counted on from: the computer may have slept
-let stats = null;                // { wait, down, at: when it arrived, held: counting on has stopped }
+let stats = null;                // { from, wait, down, at: when it arrived, held: counting on has stopped }
 let statsAsked = 0, statsSeq = 0, statsSoon = 0, waitingStays = [];
 
 async function askStats() {
@@ -856,7 +858,7 @@ async function askStats() {
   try {
     const { today } = await getJSON('/api/stats');
     if (mine !== statsSeq) return;
-    stats = today?.wait ? { wait: today.wait, down: today.down, at: Date.now() } : null;
+    stats = today?.wait ? { from: today.from, wait: today.wait, down: today.down, at: Date.now() } : null;
   } catch (err) {
     // a server without the feed has no line; one that does not answer leaves the last line standing
     if (mine !== statsSeq || err.message !== '404') return;
@@ -881,7 +883,7 @@ const sameDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateStrin
 function renderWait() {
   $('#waitStrip').hidden = view !== 'live' || !stats;
   if (!stats) return;
-  const { wait, down, at, held } = stats;
+  const { from, wait, down, at, held } = stats;
   const until = online ? Date.now() : lastMessage;   // a disconnected page stops at the last thing it heard
   let more = wait.open && !held && sameDay(at, until) ? until - at : 0;
   if (!(more > 0 && more < COUNT_ON)) more = 0;
@@ -895,7 +897,13 @@ function renderWait() {
     // a single open wait is also the longest one
     if (wait.longestMs !== undefined) parts.push(['more', [CCDash.waitCount(wait.count, CCDash.brief(wait.longestMs + (wait.count === 1 ? more : 0)))]]);
   }
-  if (down?.ms >= 60000) parts.push(['more', [`dashboard off for ${CCDash.brief(down.ms)} ${period}`], 'Waits are counted only while the dashboard is running.']);
+  // the stretch before the log's first event is not time the dashboard was "off": it was not there yet
+  const before = down?.beforeMs ?? 0, off = (down?.ms ?? 0) - before;
+  if (off >= 60000) parts.push(['more', [`dashboard off for ${CCDash.brief(off)} ${period}`], 'Waits are counted only while the dashboard is running.']);
+  if (before > 0) {
+    const first = new Date(from + before).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    parts.push(['more', [`recording since ${first}`], 'The dashboard has no record from before this time.']);
+  }
 
   const button = $('#waitTimer');
   const signature = JSON.stringify(parts.map(([, words, title]) => [words.map(w => w.textContent ?? w), title]));
