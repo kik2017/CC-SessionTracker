@@ -294,10 +294,50 @@ test('without such a call the thread stays a root', () => {
   for (const [why, w] of Object.entries({
     'too long ago': plugin(43),
     'before the call': plugin(9),
-    'another folder': plugin(15, { cwd: 'C:\\other' }),
     'no mention of codex': plugin(15, { call: 'npm test' }),
     'not from the plugin': plugin(15, { surface: 'cli' }),
   })) assert.deepEqual([w.node(X1).parent, w.node(X1).link], [null, 'none'], why);
+});
+
+// Sessions that call Codex from their own folders: [second, session, folder] each.
+function callers(calls, at, cwd = 'C:\\empty') {
+  const w = world();
+  for (const [sec, sid, folder] of calls) w.claude(sec, 'PreToolUse', { session_id: sid, cwd: folder, ...bash(`t${sec}`, 'node codex-companion.mjs task x') });
+  w.codex(at, X1, 'SessionStart', { cwd, surface: 'plugin' });
+  return w.node(X1);
+}
+
+test('the folder does not have to match, it only decides between several calls', () => {
+  const one = callers([[10, 'A', 'C:\\one']], 13);
+  assert.deepEqual([one.parent, one.link], ['s:A', 'inferred'], 'the command went to another folder first');
+  assert.equal(callers([[10, 'A', 'C:\\empty'], [12, 'B', 'C:\\two']], 13).parent, 's:A', 'the same folder beats a later call');
+  assert.equal(callers([[8, 'A', 'c:/empty/'], [10, 'B', 'C:\\empty'], [12, 'C', 'C:\\two']], 13).parent, 's:B', 'the later of two in the folder');
+  assert.equal(callers([[10, 'A', 'C:\\one'], [12, 'B', 'C:\\two']], 13).parent, 's:B', 'none in the folder: the latest');
+  assert.equal(callers([[10, 'A', undefined], [12, 'B', 'C:\\two']], 13).parent, 's:B', 'an unknown folder is not the same folder');
+  assert.equal(callers([[10, 'A', 'C:\\empty'], [45, 'B', 'C:\\two']], 50).parent, 's:B', 'the same folder, but too long ago');
+  assert.equal(callers([[10, 'A', 'C:\\one']], 41).parent, null, 'too long ago');
+});
+
+test('a thread read long after its call is still linked, and a replay of the log gives the same tree', () => {
+  const w = world();
+  w.claude(0, 'UserPromptSubmit', { prompt: 'work' });
+  w.claude(10, 'PreToolUse', bash('t', 'cd /tmp/empty && node codex-companion.mjs task x'));
+  for (let i = 0; i < 1000; i++) w.claude(60 + i, 'PreToolUse', bash(`u${i}`, 'npm test'));
+  for (let i = 0; i < 1000; i++) w.claude(1100 + i, 'PreToolUse', bash(`c${i}`, 'node --test test/codex.test.mjs'));
+  w.codex(13, X1, 'SessionStart', { cwd: '/tmp/empty', surface: 'plugin' }, 3600);
+  w.codex(14, X1, 'TurnStart', {}, 3600);
+  const n = w.node(X1);
+  assert.deepEqual([n.parent, n.link, n.startedAt], [`s:${CLAUDE}`, 'inferred', T0 + 13_000]);
+  const again = createState();
+  for (const e of w.log) apply(again, JSON.parse(JSON.stringify(e)));
+  assert.deepEqual(snapshot(again, T0 + 4e6), w.snap(4000));
+  assert.deepEqual(runList(again), runList(w.state));
+  // a restart between the call and the reading of the thread
+  const half = createState();
+  for (const e of w.log.slice(0, -2)) apply(half, e);
+  assert.deepEqual(half.codexCalls.length, 1001);
+  for (const e of w.log.slice(-2)) apply(half, e);
+  assert.deepEqual(snapshot(half, T0 + 4e6), w.snap(4000));
 });
 
 // ---- surfaces and choices ----
