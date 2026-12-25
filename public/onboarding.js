@@ -19,7 +19,7 @@ let cameFrom = '';        // the screen "Back" returns to
 let busy = '';            // the action under way, '' when none
 let notice = null;        // { bad, text }: what the last action did, shown on the current screen
 let lastSaved = null;     // the server's answer to the last Connect, for the Ready screen
-let previews = {};        // tool -> { file, exists, backup, text } | { error: true }
+let previews = {};        // tool -> { file, exists, backup, text } | { error: why, or '' }
 let before = {};          // tool -> its lastEventAt just before it was connected here
 let alertSeen = false;    // a Codex session has been seen waiting, so its approval alerts do arrive
 let timer = 0, built = '';
@@ -113,11 +113,17 @@ function connectClaude() {
     before.claude = last;
     lastSaved = reply;
     go('ready');
+    notice = warning(reply);
   });
+}
+// The installer's "Note: …" says that something in the file still stops the hooks from running.
+function warning(reply) {
+  const at = String(reply.note ?? '').indexOf('Note:');
+  return at < 0 ? null : { bad: true, text: reply.note.slice(at) };
 }
 const disconnectClaude = () => act('disconnect', '/api/setup/hooks', { tool: 'claude', action: 'remove' }, reply => {
   lastSaved = null;
-  notice = { text: `Claude Code is disconnected.${reply.backup ? ` Backup saved: ${reply.backup}` : ''}` };
+  notice = { text: ['Claude Code is disconnected.', reply.note, reply.backup && `Backup saved: ${reply.backup}`].filter(Boolean).join(' ') };
 });
 function trackCodex(on) {
   const last = info.codex.lastEventAt;
@@ -129,7 +135,8 @@ function trackCodex(on) {
   });
 }
 const codexAlerts = on => act(on ? 'alerts' : 'noalerts', '/api/setup/hooks', { tool: 'codex', action: on ? 'install' : 'remove' }, reply => {
-  notice = { text: [on ? '' : 'Approval alerts are off.', reply.backup && `Backup saved: ${reply.backup}`].filter(Boolean).join(' ') };
+  notice = { text: [on ? '' : 'Approval alerts are off.', on ? '' : reply.note, reply.backup && `Backup saved: ${reply.backup}`].filter(Boolean).join(' ') };
+  notice = warning(reply) ?? notice;
 });
 
 /* ---------- pieces of a screen ---------- */
@@ -146,7 +153,7 @@ function changes(tool) {
   const p = previews[tool];
   let body;
   if (!p) body = el('p', {}, 'Loading…');
-  else if (p.error) body = el('p', {}, 'The dashboard did not say. Close this and open it again to retry.');
+  else if (p.error !== undefined) body = el('p', {}, `We could not work it out${p.error ? ': ' + p.error.replace(/\.?$/, '.') : '.'} Close this and open it again to retry.`);
   else {
     body = [
       el('dl', {},
@@ -157,15 +164,15 @@ function changes(tool) {
   }
   return el('details', {
     'data-key': 'changes-' + tool,
-    ontoggle: e => { if (e.target.open && (!previews[tool] || previews[tool].error)) loadPreview(tool); },
+    ontoggle: e => { if (e.target.open && (!previews[tool] || previews[tool].error !== undefined)) loadPreview(tool); },
   }, el('summary', { 'data-key': 'see-' + tool }, 'See exactly what changes'), body);
 }
 async function loadPreview(tool) {
   try {
     const reply = await fetch(CCDash.api('/api/setup/preview?tool=' + tool), { cache: 'no-store' });
-    if (!reply.ok) throw new Error(reply.status);
-    previews[tool] = await reply.json();
-  } catch { previews[tool] = { error: true }; }
+    const data = await reply.json();
+    previews[tool] = reply.ok ? data : { error: String(data.error ?? '') };
+  } catch { previews[tool] = { error: '' }; }
   sync();
 }
 
@@ -306,7 +313,8 @@ const SCREENS = {
           heard(t) ? el('span', { class: 'ob-ok' }, 'First activity received ', tick()) : 'Settings saved · Waiting for first activity')),
         info.codex.hooks !== 'missing' && el('li', {}, mark('codex'), el('span', { class: 'ob-who' }, 'Codex alerts'),
           alertSeen ? el('span', { class: 'ob-ok' }, 'First alert received ', tick()) : 'Choose Trust in Codex · Waiting for first alert')),
-      lastSaved && el('p', { class: 'ob-small' }, [lastSaved.backup && `Backup saved: ${lastSaved.backup}`, lastSaved.note].filter(Boolean).join(' ')),
+      noticeLine(),
+      lastSaved?.backup && el('p', { class: 'ob-small ob-saved' }, `Backup saved: ${lastSaved.backup}`),
       actions(button('Open dashboard', openDashboard, { class: 'primary' }), other && button(`Connect ${TOOLS[other].name} too`, () => go(other, 'ready'))),
     ];
   },
@@ -392,20 +400,27 @@ const CSS = `
 #onboarding .ob-lines { margin: 0 0 16px; padding: 0; list-style: none; border-top: 1px solid var(--line); }
 #onboarding .ob-lines li { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; padding: 11px 0; border-bottom: 1px solid var(--line); color: var(--muted); }
 #onboarding .ob-who { min-width: 104px; color: var(--text); font-weight: 600; }
+#onboarding .ob-saved { margin-top: 12px; }
+#onboarding .credit { margin: 0 36px; padding: 12px 0 16px; border-top: 1px solid var(--line); }
+#onboarding .credit a { color: inherit; }
 .ob-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @media (max-width: 600px) {
   #onboarding { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; border: 0; border-radius: 0; }
   #onboarding .ob-body { padding: 4px 20px 28px; }
+  #onboarding .credit { margin: 0 20px; }
   #onboarding .ob-even, #onboarding .ob-cards.two { grid-template-columns: 1fr; }
 }
 `;
 
 const body = el('div', { class: 'ob-body' });
+const credit = document.getElementById('credit').cloneNode(true);   // the page's own line, once more
+credit.removeAttribute('id');
+credit.hidden = false;
 const spoken = el('p', { class: 'ob-sr', role: 'status' });
 const backButton = button('‹ Back', () => back());
 const dialog = el('dialog', { id: 'onboarding', 'aria-labelledby': 'obTitle' },
   el('div', { class: 'ob-top' }, el('span', {}, backButton), button('✕ Close', () => dialog.close())),
-  body, spoken);
+  body, credit, spoken);
 
 function build() {
   const root = el('div', {}, SCREENS[info ? screen : 'lost']());
