@@ -110,7 +110,7 @@ body.open main { margin-right: 380px; }
 .row:hover { background: var(--hover); }
 .row.sel { background: var(--sel); }
 .row.waiting { background: #3a3120; box-shadow: inset 3px 0 var(--amber); }
-.row.waiting.sel { background: #4b3e21; }
+.row.waiting.sel { background: #4b3e21; --muted: #b9bec6; }
 .row.failed { background: #261e22; box-shadow: inset 3px 0 var(--red); }
 .row.failed.sel { background: #37303a; }
 .row.done > div { opacity: .82; }
@@ -236,6 +236,9 @@ dd.alert.failed { color: var(--red); }
   h1 { display: none; }
   header { padding: 0 8px; gap: 6px; }
   nav button { padding: 3px 6px; }
+  /* no room for both: the badge already says how many wait */
+  #waitBadge:not([hidden]) ~ #counts { display: none; }
+  #waitBadge { margin-left: auto; }
   #runs th, #runs td { padding-left: 3px; padding-right: 3px; font-size: 11px; white-space: normal; }}
 </style>
 </head>
