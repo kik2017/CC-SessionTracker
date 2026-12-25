@@ -154,6 +154,41 @@ test('codex: a helper thread is flagged, silent, and counted for its parent', as
   assert.equal(t.source.status().threads, 1);
 });
 
+test('codex: a helper that begins with copied records counts only its own tokens', async () => {
+  const t = setup();
+  const [meta, start, context, prompt, tokens, done] = lines('guardian').map(l => JSON.parse(l));
+  meta.payload.subagent_history_start_ordinal = 3;
+  const copied = structuredClone(tokens); // 500 in, 100 of them cached, 20 out
+  Object.assign(tokens.payload.info.total_token_usage, { input_tokens: 900, cached_input_tokens: 300, output_tokens: 50 });
+  t.put('guardian', [meta, copied, context, start, prompt, tokens, done]
+    .map((row, ordinal) => JSON.stringify({ ...row, ordinal })).join('\n') + '\n');
+  t.put('root');
+  await t.source.scanNow();
+  assert.deepEqual(t.of(ROOT, 'Tokens')[0].helpers, { total: 430, agents: 1 });
+});
+
+test('codex: a script that names no tool', async () => {
+  const t = setup();
+  const [meta] = lines('aborted');
+  const row = payload => JSON.stringify({ timestamp: '2026-12-20T10:02:03Z', payload, type: payload.type === 'item_completed' ? 'event_msg' : 'response_item' });
+  const script = (id, input, ...items) => [
+    row({ type: 'custom_tool_call', call_id: id, name: 'exec', input }),
+    ...items.map((item, n) => row({ type: 'item_completed', item: { id: `exec-${id}-${n}`, status: 'completed', ...item } })),
+    row({ type: 'custom_tool_call_output', call_id: id, output: 'LEAK' }),
+  ];
+  const mcp = { type: 'McpToolCall', server: 'almanac', tool: 'tides' };
+  const command = text => ({ type: 'CommandExecution', command: ['bash', '-lc', text], exit_code: 0 });
+  t.put('aborted', [meta,
+    ...script('written', 'await load.LEAK({ cmd: "git fetch --token abc" })', mcp, command('git fetch --token abc')),
+    ...script('hidden', 'await load.LEAK("LEAK")', mcp, command('git pull')),
+    ...script('mcp', 'await load.LEAK("LEAK")', mcp), ''].join('\n'));
+  await t.source.scanNow();
+  assert.deepEqual(t.tool('written'), [['PreToolUse', 'Shell', 'git fetch --token [redacted]'], ['PostToolUse', 'Shell', 'git fetch --token [redacted]']]);
+  assert.deepEqual(t.tool('hidden'), [['PreToolUse', 'Shell', ''], ['PostToolUse', 'Shell', 'git pull']]);
+  assert.deepEqual(t.tool('mcp'), [['PreToolUse', 'Shell', ''], ['PostToolUse', 'mcp__almanac__tides', '']]);
+  assert.ok(!JSON.stringify(t.events).includes('LEAK'));
+});
+
 test('codex: subagent kinds other than thread_spawn are helpers', async () => {
   const t = setup();
   const [meta, ...rest] = lines('guardian');
