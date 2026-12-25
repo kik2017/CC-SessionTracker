@@ -13,6 +13,7 @@ const KINDS = {
   PostToolUseFailure: 'Tool failed', PermissionDenied: 'Permission denied', UserPromptSubmit: 'Prompt sent', TurnStart: 'Turn started',
   Stop: 'Turn ended', StopFailure: 'Turn failed', Interrupt: 'Interrupted', SessionStart: 'Session started', SessionEnd: 'Session ended',
   SubagentStart: 'Agent started', SubagentStop: 'Agent finished',
+  ToolStart: 'Tool began to run', Down: 'Not recorded',   // a cut wait's "Down" has words of its own below
 };
 const DOWNS = { stopped: 'Dashboard not running', asleep: 'Computer asleep', before: 'Before the dashboard\'s first record' };
 const CUTS = { stopped: 'the dashboard stopped', asleep: 'the computer slept' };
