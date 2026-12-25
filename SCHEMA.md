@@ -1511,6 +1511,32 @@ light means" states both:
 - A wait whose closing event never arrives (a terminal that was killed; an Esc on a Claude Code
   without the `Interrupt` hook, until the next prompt) counts until the next downtime.
 
+- If an approved command is still running when something else ends the wait (a restart, a sleep,
+  an interrupt, a new prompt, the session's end), its run time up to that moment is counted, unless
+  the hint below came first.
+
+**The answer, when the transcript shows it.** Claude Code 2.1.353 and later writes a line of type
+`call-started` into a session's transcript when a tool call begins to run, with the call's
+`toolUseId` and a `timestamp`. It is undocumented. For a tool that needed permission, that is the
+moment the user approved (in a real log it fell 6.3 s after the prompt, where the prompt-to-finish
+time was 6.4 s and the run 0.1 s). So while a Claude Code node is `waiting` and its latest
+`PreToolUse` named a tool with an id, the server reads the end of that node's transcript about
+once a second (only a path it is allowed to open, section 1), and when it finds a `call-started`
+line with that id it logs one synthetic event:
+
+| `ev` | `src` | Extra fields | Meaning |
+|---|---|---|---|
+| `ToolStart` | `transcript` | `node` (node id), `tool: { id, name }`, `at` | The tool that node was waiting about began to run at `at`. It has no `sid`, so 0.2.0 ignores it. |
+
+The reducer: a node that is `waiting` and whose tool has that id becomes `working`, and its wait
+ends at `at`, never before its start, with `end: { ev: "ToolStart", tool, text: "<tool> began to
+run" }`. Any other `ToolStart` changes nothing. When that tool's `PostToolUse` later arrives with
+`tool.ms`, the wait that `ToolStart` ended is moved back to the finish time minus `tool.ms` if
+that is earlier; it is never moved later. Only the line's `type`, `toolUseId` and `timestamp` are
+read. The line also holds the tool's input, which is never stored or logged. If no such line comes
+(an older Claude Code, a tool that writes none, a transcript that cannot be read), nothing changes
+and the first limit above applies. Codex has no such hint.
+
 A `PermissionRequest` for a node whose wait a downtime has cut begins a new wait, although the
 node never left `waiting`: the answer to the old question may have gone unrecorded.
 
