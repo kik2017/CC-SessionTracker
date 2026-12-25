@@ -271,7 +271,7 @@
   }
 
   const sizeAt = depth => Math.max(4.4, 9 - 1.3 * depth);
-  const reach = (depth, p, u) => u * sizeAt(depth) * p.s * 1.6;       // out to a node's rim
+  const reach = (node, p, u) => (node.rim ? node.rim * 0.7 : u * sizeAt(node.depth) * p.s * 1.6);   // out to a node's ring
 
   // Takes the first `r` pixels around `end` off the front of a line.
   function shorten(line, end, r) {
@@ -293,14 +293,14 @@
     const left = cx / zoom - 16, right = (w - cx) / zoom - 16;
     // below, the safe box ends where the host's own card and gauges begin
     const foot = Math.min(h, safe.y + safe.h);
-    const up = cy - (coreY - coreY / zoom) - 16, down = coreY + (foot - coreY) / zoom - 16 - cy;
+    const up = cy - (coreY - coreY / zoom) - 16 - (scene.headroom || 0), down = coreY + (foot - coreY) / zoom - 16 - cy;
     const ease = (d, room) => {
       const limit = Math.max(1, room), knee = limit * 0.82, past = Math.abs(d) - knee;
       return past <= 0 ? d : Math.sign(d) * (knee + (limit - knee) * (1 - Math.exp(-past / (limit - knee))));
     };
     return v => {
       const q = project(v);
-      const size = u * (7.7 * 2.46 * Math.max(1, q.s) + 1.2);    // the largest a node and its rings can be
+      const size = Math.max(u * 7.7 * 1.2 * Math.max(1, q.s), (scene.least || 0) * 1.27) * 2.3;    // the largest a node and its rings can be
       q.x = cx + ease(q.x - cx, (q.x < cx ? left : right) - size);
       q.y = cy + ease(q.y - cy, (q.y < cy ? up : down) - size);
       return q;
@@ -404,9 +404,9 @@
         line.push(head);
       }
       // it stops at the rim of the node at either end: across the core it would hide which tool that is
-      if (node.depth > 1) shorten(line, a, reach(node.depth - 1, a, u));
+      if (node.depth > 1) shorten(line, a, reach(node.parent, a, u));
       line.reverse();
-      shorten(line, b, reach(node.depth, b, u));
+      shorten(line, b, reach(node, b, u));
       ctx.beginPath();
       line.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
       ctx.strokeStyle = node.color || T.silver;
@@ -437,7 +437,7 @@
       const hue = T.status[status] || T.status.idle;
       const back = 1 - 0.68 * (node.dim || 0);
       const vis = (alert || node.lit ? 1 : visibility(p.z)) * back;
-      const r = u * sizeAt(node.depth) * (alert ? Math.max(p.s, 1) : p.s);
+      const least = T.least(scene, node), r = Math.max(u * sizeAt(node.depth) * (alert ? Math.max(p.s, 1) : p.s), least);
       const changed = scene.time - s.statusAt;
       const tool = scene.time - s.toolAt;
       ctx.lineCap = 'round';
@@ -468,13 +468,10 @@
       } else {
         size = r * 0.9;
       }
-      T.node(ctx, node, p.x, p.y, size, { time: scene.time, still, alpha: node.dim ? vis : 0.35 + 0.65 * vis });
-
-      if (tool >= 0 && tool < 0.45 && !alert) {          // a tool call ignites the node
-        const k = 1 - tool / 0.45;
-        glow(ctx, T.iceHot, p.x, p.y, r * 6, k * vis);
-        circle(ctx, p.x, p.y, r * (0.5 + 0.6 * k), rgba(T.iceHot, k * vis));
-      }
+      if (node.hot) glow(ctx, hue, p.x, p.y, r * 6.5, 0.75 * node.hot);
+      // a tool call lights the space behind the node, so its core keeps its colour
+      if (tool >= 0 && tool < 0.45 && !alert) glow(ctx, T.iceHot, p.x, p.y, r * 6.5, (1 - tool / 0.45) * vis);
+      node.rim = T.node(ctx, node, p.x, p.y, Math.max(size, least), { time: scene.time, still, alpha: node.dim ? vis : 0.35 + 0.65 * vis });
     }
 
     // The core is ice whatever the root is doing; the status only sets how brightly it burns.
@@ -510,7 +507,7 @@
         }
       }
       ctx.globalAlpha = 1;
-      T.node(ctx, root, x, y + r * 1.55, r * 0.55, { time: scene.time, still: scene.reducedMotion });
+      T.node(ctx, root, x, y + r * 1.55, Math.max(r * 0.55, T.least(scene, root)), { time: scene.time, still: scene.reducedMotion });
     }
 
     function drawDrops(ctx, scene, project, u) {

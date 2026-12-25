@@ -271,7 +271,8 @@
       // a node's end: its tool in the core, its state on the rim
       const endpoint = (node, x, y, radius, alpha) => {
         ctx.globalCompositeOperation = 'source-over';
-        T.node(ctx, node, x, y, radius, { time, still, alpha });
+        const r = Math.max(radius, T.least(scene, node) / k);
+        node.rim = T.node(ctx, node, x, y, r, { time, still, alpha }) * k;
       };
 
       if (!(k > 0)) return;
@@ -288,7 +289,7 @@
       // Every node, rings and all, stays 16 units inside what is left: the outer part of the layout is
       // drawn in toward the brain, dendrites with it.
       const mag = scene.zoom ?? 1, coreX = safe.x + safe.w / 2, coreY = safe.y + safe.h * .505;
-      const bulb = 17 * L.bulk * 1.12 * 1.81 + 2;       // the largest a bulb and its rings can be
+      const bulb = Math.max(17 * L.bulk * 1.12 * .86, (scene.least || 0) * 1.27 / k) * 2.3 + 2;       // the largest a bulb and its rings can be
       const xRoom = (Math.min(coreX / mag, (scene.w - coreX) / mag) - 16) / k - bulb - 15; // 15: the rock
       const upRoom = BY - ((coreY - coreY / mag + 16 - safe.y) / k + bulb + 6);             // 6: the bob
       const downRoom = (coreY + (scene.h - coreY) / mag - 16 - safe.y) / k - bulb - 6 - BY;
@@ -548,10 +549,10 @@
           disc = r * .86;
           glow(x, y, r * (flash ? 7 : 3), hue, flash ? 1 : .3 * back);
         }
+        if (node.hot) glow(x, y, r * 5, hue, .7 * node.hot);
+        const tool = time - st.toolAt;                  // behind the node, so its core keeps its colour
+        if (tool < .35) glow(x, y, r * 4.5, T.iceHot, 1 - tool / .35);
         endpoint(node, x, y, disc, s === 'idle' ? .85 * Math.min(1, bright) : .97 * back);
-        ctx.globalCompositeOperation = 'lighter';
-        const tool = time - st.toolAt;
-        if (tool < .35) glow(x, y, r * 4, T.iceHot, 1 - tool / .35);
       }
 
       // the root's own state: a node's end in the middle of the brain, which itself stays ice

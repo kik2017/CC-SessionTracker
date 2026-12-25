@@ -93,6 +93,7 @@ function traces(ctx, hud) {
       const stop = c.x - dir * limit;
       const x1 = edge + dir * between(16, 70), x2 = x1 + dir * bend;
       if ((stop - x2) * dir < 8 * u) continue;
+      if (portrait && hud.credit && y < hud.credit.y + hud.credit.h + 2) continue;   // the credit stands there
       const x3 = dir > 0 ? Math.min(stop, x2 + between(40, 170)) : Math.max(stop, x2 - between(40, 170));
       const path = [[edge, y], [x1, y], [x2, y2], [x3, y2]];
       line(ctx, path, T.border, Math.max(0.75, 1.2 * u));
@@ -431,12 +432,22 @@ function headline(ctx, hud, x, y, max, big, under, type) {
   words(ctx, apps(), Math.min(mid, x + max / 2 - Math.min(150 * u, max / 2)), under, max, 0.5);
 }
 
+// Which shape is which tool, and how many nodes of each: only where a run has both.
+function toolKey(ctx, hud, x, y, max, font) {
+  if (!hud.apps) return;
+  words(ctx, hud.apps.flatMap(({ app, nodes }, i) => [
+    { mark: app, size: font * 1.4, gap: i ? font * 1.5 : 0 },
+    { text: app === 'codex' ? 'Codex' : 'Claude', size: font, weight: 600, gap: font * 0.5, color: T.text2 },
+    { text: String(nodes), size: font, weight: 700, gap: font * 0.5, color: T.text },
+  ]), x, y, max, 0);
+}
+
 const top = {
   tokensAt: null,   // where the token counter stands, for the host
   stamp(hud) {
     const t = hud.totals;
     return `${hud.frame} ${hud.mode} ${hud.power} ${hud.finale} ${hud.rate} ${hud.agents.length > 0} ` +
-      `${t.agents} ${t.working} ${compact(t.tokens)} ${t.apps?.map(a => a.app + compact(a.tokens)).join()} ${hud.models.map(m => m.name + m.count).join()}`;
+      `${t.agents} ${t.working} ${compact(t.tokens)} ${hud.apps?.map(a => a.app + a.nodes).join()} ${t.apps?.map(a => a.app + compact(a.tokens)).join()} ${hud.models.map(m => m.name + m.count).join()}`;
   },
   tick: hud => duration(hud.uptime),
   draw(ctx, hud, r) {
@@ -445,15 +456,17 @@ const top = {
     const pad = 10 * u, split = !!hud.totals.apps;
     if (hud.frame === 'wide' && r.w / r.h >= 11) {   // everything on one row
       const side = Math.min(460 * u, r.w * 0.26);
-      mark(ctx, hud, r.x + pad, r.y + r.h * 0.4, side);
-      uptime(ctx, hud, r.x + pad, r.y + r.h * 0.72, side);
+      mark(ctx, hud, r.x + pad, r.y + r.h * (hud.apps ? 0.31 : 0.4), side);
+      uptime(ctx, hud, r.x + pad, r.y + r.h * (hud.apps ? 0.59 : 0.72), side);
+      toolKey(ctx, hud, r.x + pad, r.y + r.h * 0.9, side, Math.max(11, 20 * u));
       modelMix(ctx, hud, r.x + r.w - pad - side, r.y, side, [r.h * 0.26, r.h * 0.37, r.h * 0.72], 16, true);
       headline(ctx, hud, r.x + r.w / 2, r.y + r.h * (split ? 0.63 : 0.7), r.w - 2 * side - 60 * u, Math.max(18, 68 * u), r.y + r.h * 0.92, 18);
     } else {   // narrow or portrait: the headline gets its own row
       const mix = r.w * 0.42;
-      mark(ctx, hud, r.x + pad, r.y + r.h * 0.22, r.w - mix - 3 * pad, true);
+      mark(ctx, hud, r.x + pad, r.y + r.h * (hud.apps ? 0.19 : 0.22), r.w - mix - 3 * pad, true);
+      toolKey(ctx, hud, r.x + pad, r.y + r.h * 0.385, r.w - mix - 3 * pad, Math.max(10, 17 * u));
       modelMix(ctx, hud, r.x + r.w - mix - pad, r.y, mix, [r.h * 0.13, r.h * 0.18, r.h * 0.36], 13, false);
-      headline(ctx, hud, r.x + r.w / 2, r.y + r.h * (split ? 0.79 : 0.88), r.w - 2 * pad, Math.max(18, (split ? 54 : 62) * u), r.y + r.h * 0.97, 17);
+      headline(ctx, hud, r.x + r.w / 2, r.y + r.h * (split ? 0.79 : hud.apps ? 0.9 : 0.88), r.w - 2 * pad, Math.max(18, (split ? (hud.apps ? 46 : 54) : hud.apps ? 56 : 62) * u), r.y + r.h * 0.97, 17);
     }
   },
 };
@@ -463,11 +476,11 @@ const top = {
 let placed = null;   // where the card was put for the current focus: it stays there
 
 // amber double brackets around an agent that is waiting for the viewer; they breathe in Full power
-function waitingBrackets(ctx, hud, at) {
+function waitingBrackets(ctx, hud, at, rim) {
   const { u } = hud;
   const breath = hud.reducedMotion || hud.power === 'lite' ? 0.5 : 0.5 + 0.5 * Math.sin(hud.time * 2.2);
-  for (const [half, alpha] of [[17 + 3 * breath, 1], [28 + 5 * breath, 0.55]]) {
-    const h = Math.max(7, half * u), lip = h * 0.45;
+  for (const [half, alpha] of [[Math.max(17 * u, rim + 1) + 3 * u * breath, 1], [Math.max(28 * u, rim + 1 + 9 * u) + 5 * u * breath, 0.55]]) {
+    const h = Math.max(7, half), lip = h * 0.45;
     for (const side of [-1, 1]) {
       line(ctx, [[at.x + side * (h - lip), at.y - h], [at.x + side * h, at.y - h], [at.x + side * h, at.y + h], [at.x + side * (h - lip), at.y + h]],
         tint(T.status.waiting, alpha * (0.65 + 0.35 * breath)), Math.max(1.2, 2.2 * u));
@@ -482,34 +495,63 @@ function nearSegment(p, a, b) {
   return Math.hypot(p.x - a.x - dx * t, p.y - a.y - dy * t);
 }
 
-// The card goes against a side of the stage, where it hides as few nodes as possible and not the core,
-// and among those spots nearest the node it describes.
-function place(hud, at, width, height, pad) {
-  const { u, rects: { stage }, stageCentre, agents } = hud;
-  const top = stage.y + pad;
-  const foot = Math.max(top, stage.y + stage.h * 0.97 - height);
-  const heights = at ? [at.y - height - 34 * u, at.y + 34 * u, at.y - height / 2, ...Array.from({ length: 13 }, (_, k) => top + (foot - top) * k / 12)] : [top];
+// how far point p is from a rectangle
+const apart = (p, x, y, width, height) => Math.hypot(p.x - clamp(p.x, x, x + width), p.y - clamp(p.y, y, y + height));
+const CLEAR = 12;   // px between the card and the outer rim of the node it describes
+
+// what a card there would hide: a finished node matters less than a busy one
+const covered = (hud, agent, x, y, width, height) => hud.agents.reduce((sum, a) => (
+  a !== agent && a.at && apart(a.at, x, y, width, height) < a.rim * 0.8 ? sum + (a.status === 'done' || a.status === 'idle' ? 0.6 : 1) : sum), 0);
+
+// The card goes against a side of the stage, clear of its own node, where it hides as few others as possible
+// and not the core, and among those spots nearest the node it describes.
+function place(hud, agent, width, height, pad) {
+  const { u, rects: { stage }, stageCentre, agents } = hud, at = agent.at;
+  const top = stage.y + pad, clear = agent.rim + CLEAR + 5;   // a little over, so that it need not move again at once
+  const foot = Math.max(top, Math.min(stage.y + stage.h * 0.97, hud.credit ? hud.credit.y - 6 : Infinity) - height);
+  const heights = at ? [at.y - height - clear, at.y + clear, at.y - height / 2, ...Array.from({ length: 13 }, (_, k) => top + (foot - top) * k / 12)] : [top];
   const sides = !at || at.x >= stageCentre.x ? [true, false] : [false, true];
   let best = null;
   for (const right of sides) {
     const x = right ? stage.x + stage.w - width - pad : stage.x + pad;
     for (const wanted of heights) {
       const y = clamp(wanted, top, foot);
-      const covers = p => p.x > x - 12 * u && p.x < x + width + 12 * u && p.y > y - 12 * u && p.y < y + height + 12 * u;
       // the middle of the targeting display, with the centrepiece in it, is worth four nodes
-      const middle = covers(stageCentre) || Math.hypot(clamp(stageCentre.x, x, x + width) - stageCentre.x,
-        clamp(stageCentre.y, y, y + height) - stageCentre.y) < Math.min(stage.w, stage.h) * 0.2;
-      // a finished node matters less than a busy one
-      const hidden = agents.filter(a => a.at && covers(a.at))
-        .reduce((sum, a) => sum + (a.status === 'done' || a.status === 'idle' ? 0.6 : 1), middle ? 4 : 0);
+      const middle = apart(stageCentre, x, y, width, height) < Math.min(stage.w, stage.h) * 0.2;
+      const hidden = covered(hud, agent, x, y, width, height) + (middle ? 4 : 0);
       const reach = at ? Math.hypot(x + width / 2 - at.x, y + height / 2 - at.y) : 0;
       // a leader that would run across the core is worse than hiding one finished node
       const across = at && nearSegment(stageCentre, at, { x: right ? x : x + width, y: y + pad }) < Math.min(stage.w, stage.h) * 0.12;
-      const score = hidden * 10000 + (across ? 8000 : 0) + reach;
+      const over = at && apart(at, x, y, width, height) < clear;
+      const score = (over ? 1e6 : 0) + hidden * 10000 + (across ? 8000 : 0) + reach;
       if (!best || score < best.score) best = { score, right, x: Math.round(x), y: Math.round(y) };
     }
   }
   return best;
+}
+
+// a leader line, left out where it would run across another node
+function leader(ctx, hud, points, color, agent) {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = Math.max(1, 1.4 * hud.u);
+  ctx.beginPath();
+  for (let i = 1; i < points.length; i++) {
+    const [ax, ay] = points[i - 1], [bx, by] = points[i], dx = bx - ax, dy = by - ay, long = dx * dx + dy * dy;
+    if (long < 0.01) continue;
+    const gaps = [];
+    for (const { at, rim } of hud.agents.filter(a => a !== agent && a.at)) {
+      const mid = ((at.x - ax) * dx + (at.y - ay) * dy) / long, off = Math.hypot(ax + dx * mid - at.x, ay + dy * mid - at.y);
+      const half = rim + 2;
+      if (off < half) gaps.push([mid - Math.sqrt((half * half - off * off) / long), mid + Math.sqrt((half * half - off * off) / long)]);
+    }
+    let from = 0;
+    for (const [open, shut] of [...gaps.sort((p, q) => p[0] - q[0]), [1, 1]]) {
+      if (open > from) { ctx.moveTo(ax + dx * from, ay + dy * from); ctx.lineTo(ax + dx * Math.min(1, open), ay + dy * Math.min(1, open)); }
+      from = Math.max(from, shut);
+      if (from >= 1) break;
+    }
+  }
+  ctx.stroke();
 }
 
 // In portrait the card has its own place: between the two gauges, under the centrepiece. The space runs
@@ -532,19 +574,25 @@ function dock(hud) {
 }
 
 // up from the docked card to the node: straight, or with one 45 degree bend
-function riser(ctx, hud, at, card, color) {
-  const { u, stageCentre: c, rects: { stage } } = hud;
+// a line from a node starts outside its rim, on whichever stretch leaves it
+function outside(points, off) {
+  const [x, y] = points[0];
+  while (points.length > 2 && Math.hypot(points[1][0] - x, points[1][1] - y) <= off) points.splice(1, 1);
+  const [bx, by] = points[1], length = Math.hypot(bx - x, by - y) || 1, k = Math.min(off, length) / length;
+  points[0] = [x + (bx - x) * k, y + (by - y) * k];
+  return points;
+}
+
+function riser(ctx, hud, agent, card, color) {
+  const { at } = agent, { u, stageCentre: c, rects: { stage } } = hud;
   const { x, y, width } = card;
   let from = clamp(at.x, x + 14 * u, x + width - 14 * u);
   // a node above the core: leave from the side of the card, not through the middle of the centrepiece
   if (at.y < c.y && Math.abs(at.x - c.x) < stage.w * 0.08) from = at.x >= c.x ? x + width - 14 * u : x + 14 * u;
   const bendY = at.y + Math.abs(at.x - from);
   const points = bendY < y - 6 * u ? [[at.x, at.y], [from, bendY], [from, y]] : [[at.x, at.y], [from, y]];
-  const [ax, ay] = points[0], [bx, by] = points[1];
-  const length = Math.hypot(bx - ax, by - ay) || 1, r = Math.max(5, 11 * u);
-  points[0] = [ax + (bx - ax) / length * r, ay + (by - ay) / length * r];
-  line(ctx, points, color, Math.max(1, 1.4 * u));
-  circle(ctx, at.x, at.y, r, color, Math.max(1, 1.4 * u));
+  outside(points, agent.rim + 3);
+  leader(ctx, hud, points, color, agent);
   ctx.fillStyle = color;
   ctx.fillRect(from - 2.5 * u, y - 2.5 * u, 5 * u, 5 * u);
 }
@@ -561,26 +609,47 @@ function callout(ctx, hud) {
 
   if (docked) {
     ({ pad, titleSize, font, row, width, height, x, y } = dock(hud));
-    if (at) riser(ctx, hud, at, { x, y, width }, identity);
+    if (at) riser(ctx, hud, agent, { x, y, width }, identity);
   } else {
     width = Math.round(clamp(270 * u, 132, Math.max(132, stage.w * 0.36)));
     height = Math.round(pad * 1.6 + titleSize + (3 + (agent.name ? 1 : 0)) * row);
-    const key = `${agent.tag} ${hud.agents.length} ${stage.x} ${stage.y} ${stage.w} ${stage.h} ${height} ${!!at}`;
-    if (placed?.key !== key) placed = { key, ...place(hud, at, width, height, pad) };
-    ({ x, y, right } = placed);
+    const key = `${hud.style} ${agent.tag} ${hud.agents.length} ${stage.x} ${stage.y} ${stage.w} ${stage.h} ${height} ${!!at}`;
+    // It stays where it is until its own node drifts too close, or a busy one goes under it that need not;
+    // then it slides to the next free spot, or steps there if sliding would take it across its node.
+    const near = (px, py) => at && apart(at, px, py, width, height) < agent.rim + CLEAR + 0.5;
+    if (placed?.key !== key) {
+      placed = { key, at: hud.time, ...place(hud, agent, width, height, pad) };
+      placed.now = { x: placed.x, y: placed.y };
+    } else if (near(placed.x, placed.y)) Object.assign(placed, { at: hud.time }, place(hud, agent, width, height, pad));
+    else if (at && Math.abs(hud.time - placed.at) > 1.5) {
+      placed.at = hud.time;
+      const hides = covered(hud, agent, placed.x, placed.y, width, height);
+      if (hides >= 1) {
+        const other = place(hud, agent, width, height, pad);
+        if (covered(hud, agent, other.x, other.y, width, height) < hides) Object.assign(placed, other);
+      }
+    }
+    const k = hud.reducedMotion ? 1 : 1 - Math.exp(-hud.dt / 0.08);
+    for (const axis of ['x', 'y']) placed.now[axis] = Math.abs(placed[axis] - placed.now[axis]) < 1 ? placed[axis] : placed.now[axis] + (placed[axis] - placed.now[axis]) * k;
+    if (near(placed.now.x, placed.now.y)) placed.now = { x: placed.x, y: placed.y };
+    ({ right } = placed);
+    ({ x, y } = placed.now);
   }
 
-  if (at && !docked) {   // an elbow: at 45 degrees to the card's title line, then flat into its edge
-    const side = right ? x : x + width;
-    const level = y + pad + titleSize * 0.5;
-    const dx = side - at.x, dy = level - at.y;
-    const slant = Math.min(Math.abs(dx) * 0.8, Math.abs(dy));
-    const bend = [at.x + Math.sign(dx) * slant, level];
-    const from = Math.atan2(bend[1] - at.y, bend[0] - at.x), r = Math.max(5, 11 * u);
-    line(ctx, [[at.x + Math.cos(from) * r, at.y + Math.sin(from) * r], bend, [side, level]], identity, Math.max(1, 1.4 * u));
-    circle(ctx, at.x, at.y, r, identity, Math.max(1, 1.4 * u));
+  if (at && !docked) {
+    const side = right ? x : x + width, level = y + pad + titleSize * 0.5, off = agent.rim + 3;
+    let points;
+    if (at.x > x + 8 * u && at.x < x + width - 8 * u && (at.y < y || at.y > y + height)) {   // over or under it: straight
+      points = [[at.x, at.y], [at.x, at.y < y ? y : y + height]];
+    } else {   // an elbow: at 45 degrees to the card's title line, then flat into its edge
+      const dx = side - at.x, dy = level - at.y, slant = Math.min(Math.abs(dx) * 0.8, Math.abs(dy));
+      points = [[at.x, at.y], [at.x + Math.sign(dx) * slant, level], [side, level]];
+    }
+    outside(points, off);
+    leader(ctx, hud, points, identity, agent);
+    const [ex, ey] = points.at(-1);
     ctx.fillStyle = identity;
-    ctx.fillRect(side - 2.5 * u, level - 2.5 * u, 5 * u, 5 * u);
+    ctx.fillRect(ex - 2.5 * u, ey - 2.5 * u, 5 * u, 5 * u);
   }
 
   ctx.fillStyle = T.raised;
@@ -648,7 +717,7 @@ function callout(ctx, hud) {
 const overlay = {
   direct: true,   // the callout follows a moving node, so it is drawn every frame
   draw(ctx, hud) {
-    for (const agent of hud.agents) if (agent.status === 'waiting' && agent.at) waitingBrackets(ctx, hud, agent.at);
+    for (const agent of hud.agents) if (agent.status === 'waiting' && agent.at) waitingBrackets(ctx, hud, agent.at, agent.rim);
     callout(ctx, hud);
   },
   reset() { placed = null; },
