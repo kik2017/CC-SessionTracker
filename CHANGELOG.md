@@ -1,8 +1,20 @@
 # Changelog
 
-## 0.3.0 (not released)
+## 0.3.0 (2026-12-26)
 
-- Being built. This entry is rewritten before the release.
+- "Every light has a reason": what counts on the Show tab comes from a real event, figure or clock.
+- A waiting-on-you clock: a line on Live, and on the Show tab a yellow centrepiece, `WAITING FOR A HUMAN` and a clock.
+- A receipt behind the clock: every wait, and every gap when the dashboard was not running.
+- Waits are counted only while the dashboard runs, and it now records when it did not. Codex waits are not counted yet.
+- A new page, `What each light means`, says what drives everything on the Show tab.
+- An interrupted Claude Code session no longer has to stay on "Working": an optional `Interrupt` hook, offered for Claude Code 2.1.335 and later.
+- `Setup` shows when an event from each tool last really arrived.
+- Clips are recorded as MP4 where the browser can, otherwise as WebM.
+- Every saved image and clip says `LIVE`, `REPLAY`, `SAMPLE` or `DISCONNECTED`.
+- Show tab: at idle nothing streams or spins, only a slow heartbeat; a lost server looks disconnected.
+- Fixed: a token total that arrived late was counted as one minute's use.
+- Fixed: compact figures such as `2M` were rounded to the nearest; they now round down.
+- Easier to read on a waiting, selected, collapsed row: `working below` contrast 4.45:1 to 5.42:1, `failed below` 3.88:1 to 4.93:1.
 
 ## 0.2.0 (2026-12-25)
 
