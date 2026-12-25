@@ -4,6 +4,16 @@
 //
 // Everything in it is invented: the project, the files, the ids. Claude Code events go through normalize(), so
 // the sample always has the shape a real log has. The output is the same on every run.
+//
+// The waits, by hand (SCHEMA.md 9.3), in seconds from the first event. test/stats.test.mjs checks them.
+//
+//   the root             96 to 116      20 s
+//   the schema review   108 to 128      20 s, 8 of them inside the root's wait: 12 s counted
+//   the schema review   149, still open  90 s at the last event (239)
+//
+// At the last event: 20 + 12 + 90 = 122 s of waiting in 3 waits, the longest 90 s. The server moves the sample
+// to end 20 s before it builds it, so there the figure is 142 s, the longest 110 s, and both go on rising.
+// All three are Claude's, and there is no downtime.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -143,7 +153,7 @@ tokens(mapper, 19, 59, 147_655, 6);
 hook(60, mapper, 'SubagentStop');
 
 launch(24, main, schema);
-work(schema, 26, 210, [
+const review = [
   ['Read', { file_path: file('src/store/schema.sql') }],
   ['Read', { file_path: file('src/store/migrations/014_drafts.sql') }],
   ['Grep', { pattern: 'CREATE INDEX' }],
@@ -153,8 +163,11 @@ work(schema, 26, 210, [
   ['Write', { file_path: file('src/store/migrations/015_offline.sql') }],
   ['Edit', { file_path: file('src/store/schema.sql') }],
   ['Bash', { command: 'npm run lint -- src/store' }],
-]);
-tokens(schema, 28, 214, 386_217, 9);
+];
+// in two stretches: in between it waits for a yes, and at the end it waits again
+work(schema, 26, 106, review.slice(0, 6));
+work(schema, 130, 146, review.slice(6));
+tokens(schema, 28, 148, 386_217, 120 / 21);
 
 launch(62, main, queue);
 work(queue, 64, 104, [
@@ -256,7 +269,11 @@ checks.forEach((who, i) => {
   hook(from, { ...who, model: undefined, effort: undefined }, 'SubagentStart');
   work(who, from + 2, to - 2, checkCalls[i]);
   tokens(who, from + 3, to - 1, [53_816, 132_459, 70_922][i], 7);
-  hook(to, who, 'SubagentStop', { background_tasks: [{ id: 'wsample1', type: 'workflow', status: i === 1 ? 'completed' : 'running' }] });
+  // the schema review is still listed: an agent that drops out of this list counts as stopped, and its wait with it
+  hook(to, who, 'SubagentStop', { background_tasks: [
+    { id: 'wsample1', type: 'workflow', status: i === 1 ? 'completed' : 'running' },
+    { id: schema.aid, type: 'subagent', status: 'running' },
+  ] });
 });
 
 launch(158, main, guide);
@@ -277,11 +294,22 @@ work(main, 162, 226, [
 ]);
 use(231, main, 'Bash', { description: 'Check the app starts offline', command: 'npm run e2e -- offline' });
 
-// The schema review wants to run something that needs a yes.
+// The schema review wants to run something that needs a yes. Nobody has answered when the sample ends.
 const migrate = toolFields('Bash', { description: 'Try the new migration', command: 'npm run migrate -- 015_offline' });
-hook(234, schema, 'PreToolUse', migrate);
-hook(234.1, schema, 'PermissionRequest', { tool_name: migrate.tool_name, tool_input: migrate.tool_input });
-hook(240, schema, 'Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission to use Bash' });
+hook(148.9, schema, 'PreToolUse', migrate);
+hook(149, schema, 'PermissionRequest', { tool_name: migrate.tool_name, tool_input: migrate.tool_input });
+hook(155, schema, 'Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission to use Bash' });
+
+// Two calls that needed a yes and got it, one asked while the other was still waiting. They are written last, so
+// that the calls above keep their numbers.
+function answered(asked, done, who, input) {
+  const fields = toolFields('Bash', input);
+  hook(asked - 0.1, who, 'PreToolUse', fields);
+  hook(asked, who, 'PermissionRequest', { tool_name: fields.tool_name, tool_input: fields.tool_input });
+  hook(done, who, 'PostToolUse', { ...fields, duration_ms: 1400, tool_response: {} });
+}
+answered(96, 116, main, { description: 'Add the storage library', command: 'npm install idb-keyval' });
+answered(108, 128, schema, { description: 'Copy the dev database', command: 'cp dev.db dev-copy.db' });
 
 const target = path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))), 'sample', 'events.jsonl');
 mkdirSync(path.dirname(target), { recursive: true });

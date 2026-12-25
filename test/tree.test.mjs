@@ -387,3 +387,151 @@ test('a session started from a proposal card links by prompt hash, behind a syst
   assert.equal(kid.link, 'hook');
   assert.equal(kid.name, 'api-refactor');
 });
+
+// ---- downtime, waits and what has been heard from (SCHEMA.md section 9) ----
+
+const server = (w, at, ev, more = {}) => w.push({ v: 1, ts: T0 + at * 1000, src: 'server', ev, ...more });
+const ms = at => T0 + at * 1000;
+
+test('a downtime is read from a ServerStart, with or without alive, and from a Gap', () => {
+  const w = world();
+  server(w, 0, 'ServerStart', { alive: ms(-50) }); // the first event of a log: none, whatever it says
+  w.hook(10, 'UserPromptSubmit', { prompt: 'x' });
+  w.tick(400); // never logged, so it is not the last logged event
+  server(w, 500, 'ServerStart');
+  server(w, 1000, 'ServerStart', { alive: ms(600) });
+  server(w, 1100, 'ServerStart', { alive: ms(20) }); // older than the last event: that one counts
+  server(w, 1200, 'ServerStart', { alive: ms(9999) }); // after the start itself: not believed
+  server(w, 1300, 'ServerStart', { alive: 'soon' });
+  server(w, 2000, 'Gap', { from: ms(1500) });
+  server(w, 2100, 'Gap', { from: ms(1700) }); // the log went on after `from`
+  server(w, 2100.999, 'ServerStart'); // under a second
+  server(w, 2200, 'ServerStart', { alive: ms(2199.5) });
+  server(w, 2300, 'Gap'); // says nothing
+  w.hook(2400, 'Gap', { from: ms(0) }); // a hook that borrows the name is not the server
+  assert.deepEqual(w.state.downs.map(d => [d.why, (d.from - T0) / 1000, (d.to - T0) / 1000]), [
+    ['stopped', 10, 500],
+    ['stopped', 600, 1000],
+    ['stopped', 1000, 1100],
+    ['stopped', 1100, 1200],
+    ['stopped', 1200, 1300],
+    ['asleep', 1500, 2000],
+    ['asleep', 2000, 2100],
+  ]);
+  assert.equal(w.state.firstTs, ms(0));
+});
+
+test('a Gap without a sid changes no node', () => {
+  const w = world();
+  begin(w);
+  startSubagent(w, 1, 'a1', 'map');
+  const before = JSON.stringify(w.snap().nodes);
+  server(w, 90, 'Gap', { from: ms(2) });
+  assert.equal(JSON.stringify(w.snap().nodes), before);
+});
+
+test('each stay in waiting is one wait, from the event that began it to the one that ended it', () => {
+  const w = world();
+  begin(w);
+  w.hook(1, 'PreToolUse', tool('Bash', 'b', { command: 'deploy --token abc123' }));
+  w.hook(2, 'PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'deploy --token abc123' } });
+  w.hook(5, 'PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'deploy' } });
+  w.hook(6, 'Notification', { notification_type: 'permission_prompt', message: 'asks' });
+  w.hook(8, 'PreToolUse', tool('Read', 'r', { file_path: 'a.txt' }));
+  assert.deepEqual([w.state.waits.length, w.state.openWaits.size], [0, 1]);
+  w.hook(30, 'PostToolUse', tool('Bash', 'b', { command: 'deploy --token abc123' }));
+  assert.equal(w.state.openWaits.size, 0);
+  const [wait] = w.state.waits;
+  assert.deepEqual(wait, {
+    id: `s:${SID}`, app: 'claude', from: ms(2), to: ms(30), cut: false,
+    start: { ev: 'PermissionRequest', tool: 'Bash', text: 'Bash: deploy --token [redacted]' },
+    end: { ev: 'PostToolUse', tool: 'Bash', text: 'Bash: deploy --token [redacted]' },
+  });
+  const listed = nodeDetail(w.state, `s:${SID}`).events;
+  for (const half of [wait.start, wait.end]) assert.ok(listed.some(e => e.ev === half.ev && e.text === half.text));
+  w.hook(40, 'PermissionRequest', { tool_name: 'Edit', tool_input: { file_path: 'a.txt' } });
+  w.hook(50, 'PermissionDenied', { tool_name: 'Edit', tool_input: { file_path: 'a.txt' } });
+  assert.deepEqual(w.state.waits.map(x => [x.from, x.to, x.end.ev]), [[ms(2), ms(30), 'PostToolUse'], [ms(40), ms(50), 'PermissionDenied']]);
+});
+
+test('a downtime ends every open wait for counting, and leaves the tree alone', () => {
+  const w = world();
+  begin(w);
+  startSubagent(w, 1, 'a1', 'map');
+  w.hook(2, 'PermissionRequest', { ...agent('a1'), ...tool('Bash', undefined, { command: 'ls' }) });
+  w.hook(3, 'PermissionRequest', tool('Bash', undefined, { command: 'ls' }));
+  server(w, 100, 'ServerStart', { alive: ms(50) });
+  assert.deepEqual(w.state.waits.map(x => [x.id, x.from, x.to, x.cut, x.end]), [
+    ['a:a1', ms(2), ms(50), true, { ev: 'Down', why: 'stopped' }],
+    [`s:${SID}`, ms(3), ms(50), true, { ev: 'Down', why: 'stopped' }],
+  ]);
+  assert.deepEqual([w.node('a:a1').status, w.node('a:a1').waitingSince], ['waiting', ms(2)]);
+  w.hook(200, 'PreToolUse', { ...agent('a1'), ...tool('Read', 'r', { file_path: 'x' }) });
+  server(w, 300, 'Gap', { from: ms(210) });
+  w.hook(400, 'PostToolUse', { ...agent('a1'), ...tool('Read', 'r', { file_path: 'x' }) });
+  assert.deepEqual([w.state.waits.length, w.state.openWaits.size], [2, 0], 'that stay is not counted again');
+  w.hook(500, 'PermissionRequest', { ...agent('a1'), ...tool('Bash', undefined, { command: 'ls' }) });
+  w.hook(510, 'SubagentStop', agent('a1'));
+  assert.deepEqual(w.state.waits.at(-1).to - w.state.waits.at(-1).from, 10_000);
+});
+
+test('a wait ends with its node, however that happens, and never before it began', () => {
+  const w = world();
+  begin(w);
+  startSubagent(w, 1, 'a1', 'map');
+  w.hook(2, 'PermissionRequest', { ...agent('a1'), ...tool('Bash', undefined, { command: 'ls' }) });
+  w.hook(9, 'SessionEnd', { reason: 'exit' });
+  assert.deepEqual(w.state.waits.map(x => [x.id, x.to, x.end.ev, x.end.text]), [['a:a1', ms(9), 'SessionEnd', 'exit']]);
+
+  // a Codex thread that turns out to be plumbing while it waits: its node goes, the wait is kept
+  const thread = '019a0000-0000-7000-8000-000000000001';
+  const hook = normalize({ _app: 'codex', hook_event_name: 'PermissionRequest', session_id: thread, tool_name: 'Bash' }, ms(20));
+  w.push(hook);
+  const record = { v: 1, ts: ms(25), at: ms(15), src: 'codex', app: 'codex', sid: thread, parentSid: SID };
+  w.push({ ...record, ev: 'TurnStart' });
+  assert.equal(w.state.openWaits.size, 1, 'what the file says happened before the question does not end it');
+  w.push({ ...record, ev: 'SessionStart', helper: 'guardian_review' });
+  assert.equal(w.node(`s:${thread}`), undefined);
+  // the record's own time is before the wait began: the wait ends where it began
+  assert.deepEqual([w.state.waits.at(-1).id, w.state.waits.at(-1).app, w.state.waits.at(-1).from, w.state.waits.at(-1).to],
+    [`s:${thread}`, 'codex', ms(20), ms(20)]);
+  assert.equal(w.state.openWaits.size, 0);
+  assert.ok(w.state.gone.get(`s:${thread}`).name, 'its name is kept for the receipt');
+});
+
+test('replaying a log twice gives the same waits and downtimes', () => {
+  const w = world();
+  begin(w);
+  w.hook(1, 'PermissionRequest', tool('Bash', undefined, { command: 'a' }));
+  w.hook(5, 'Stop');
+  w.hook(6, 'PermissionRequest', tool('Bash', undefined, { command: 'b' }));
+  server(w, 100, 'ServerStart', { alive: ms(40) });
+  const again = () => {
+    const state = createState();
+    for (const e of w.log) apply(state, e);
+    return [state.waits, state.downs, [...state.openWaits], state.heard];
+  };
+  assert.deepEqual(again(), [w.state.waits, w.state.downs, [], w.state.heard]);
+  assert.deepEqual(again(), again());
+  assert.equal(w.state.waits.length, 2);
+});
+
+test('heard says which real events have arrived from each tool', () => {
+  const w = world();
+  server(w, 0, 'ServerStart');
+  w.tokens(1, `s:${SID}`, 5);
+  server(w, 2, 'Config', { codex: true });
+  assert.deepEqual(w.state.heard, { claude: { hook: null }, codex: { hook: null, files: null, ask: null } });
+  w.hook(3, 'SessionStart', { source: 'startup' });
+  w.hook(4, 'UserPromptSubmit', { prompt: 'x' });
+  assert.deepEqual(w.state.heard.claude.hook, { first: ms(3), last: ms(4), count: 2 });
+  const thread = '019a0000-0000-7000-8000-000000000001';
+  w.push({ v: 1, ts: ms(5), at: ms(4), src: 'codex', app: 'codex', ev: 'SessionStart', sid: thread });
+  assert.deepEqual(w.state.heard.codex, { hook: null, files: { first: ms(5), last: ms(5), count: 1 }, ask: null });
+  w.push(normalize({ _app: 'codex', hook_event_name: 'SessionStart', session_id: thread }, ms(6)));
+  assert.deepEqual([w.state.heard.codex.hook.count, w.state.heard.codex.ask], [1, null]);
+  w.push(normalize({ _app: 'codex', hook_event_name: 'PermissionRequest', session_id: thread, tool_name: 'Bash' }, ms(7)));
+  assert.deepEqual(w.state.heard.codex.hook, { first: ms(6), last: ms(7), count: 2 });
+  assert.deepEqual(w.state.heard.codex.ask, { first: ms(7), last: ms(7), count: 1 });
+  assert.equal(w.state.heard.claude.hook.count, 2, 'a Codex hook is not Claude\'s');
+});
