@@ -1295,10 +1295,14 @@ them to the static routes).
 - **Shape and colour together.** Claude Code: a copper circle. Codex: an ice rounded square. These
   are the dashboard's own marks; neither tool's logo is used. Copper and ice come from
   `show-theme.js`; no new colours.
-- **Live and History rows:** the mark sits right after the tree indentation, before the name. A
-  muted surface label follows the name: `Claude · Terminal`, `Claude · Desktop`, `Claude · VS Code`,
-  `Codex · Terminal`, `Codex · Desktop`, `Codex · VS Code`, `Codex · exec`, `Codex · from Claude`
-  (surface `plugin`). Unknown surface: the tool name alone. Tree lines stay neutral.
+- **Live and History rows:** the mark (12 x 12 px, the Codex square with a 2 px corner) sits right
+  after the tree indentation, before the name, and is named `Claude Code` or `OpenAI Codex`. A muted
+  label says how a session was started: `Terminal`, `Desktop app`, `VS Code`, `JetBrains`, `SDK`,
+  `exec`, `started from Claude` (surface `plugin`). It shows only on root sessions and on a Codex
+  session shown under a Claude session; descendants show none, so a label can never be read as
+  parentage. The name gives way before the label does. An unknown surface shows no label. The
+  tooltip and the drawer's `Runs in` keep the full line, for example `Codex · started from Claude`.
+  Tree lines stay neutral.
 - **Status keeps its own channel:** the status column and the row background belong to status and
   nothing else. Each status has a glyph and a word, never colour alone: pause bars for waiting, a
   cross for failed, a tick for done, a turning arc for working, a hollow circle for idle.
@@ -1306,17 +1310,29 @@ them to the static routes).
   app keeps the ancestors of its nodes on screen, dimmed.
 - **Honest about Codex.** Codex shows `waiting` only when its approval alerts are connected. When
   they are not, the Codex chip carries a muted `no approval alerts` note that opens Setup; nothing is
-  ever guessed from silence. A Codex tool call is labelled `Last tool`, not as running.
-- `quiet 9h` beside a working row becomes `no activity for 9h`. The waiting banner's button is
-  `Find session`, not `Show`.
+  ever guessed from silence. A Codex tool call is labelled `Last used`, not as running, with the
+  tooltip `Codex's files do not say what is running right now. This is its most recent tool call.`
+- `quiet 9h` beside a working row becomes `no activity for 9h`. The ancestor badge reads
+  `↓ 1 waiting`. A failed row keeps its reason on the same line and drops a reason that says nothing
+  new (`failed`, `task failed`).
+- **The waiting banner** leads with who waits: `Needs input`, the tool mark, the session's name, then
+  `· in <root>` in muted text, and the button `View session`, which expands ancestors, lifts a filter
+  that hides the row, scrolls to it, selects it and opens its drawer. With several waiting:
+  `2 sessions need input`, the first named as above, then one button per other session. The drawer
+  of a waiting session says where to answer: `Answer it in Claude Code (Terminal).`,
+  `Answer it in Codex (Desktop app).`, or without the brackets when the surface is unknown.
 
 ### First run (`onboarding.js`)
 
 One welcome surface with states, in front of the ordinary page. Shown when `/api/setup` says
 `firstRun`; always reachable from a help menu (`?`) in the header holding `Setup` and `Take the tour`.
 
-1. **Welcome**: heading `See your AI agents at work`; line `Follow sessions on this computer as they
-   happen. Your data stays here.`; two equal buttons: `Explore a sample run`, `Connect my tools`.
+1. **Welcome**: heading `See which AI session needs you`; text `Follow Claude Code and Codex sessions
+   on this computer. Spot agents waiting for input, even several levels deep.`; smaller, `Your session
+   data stays on this computer.`; two equal buttons, each with a small line beneath:
+   `Explore a sample run` / `Try it without changing anything.` and `Connect my tools` / `Review the
+   settings change before applying it.` The illustration's three lower nodes are captioned `Claude`,
+   `Codex`, `Needs input`.
 2. **What we found**: one card per app, surfaces listed inside the card. Neither found: `We didn't
    find Claude Code or Codex on this computer.` with `Explore a sample run`, `Check again`, and links
    to each tool's install page. One found: its card, the other folded under `Other supported tools`.
@@ -1330,7 +1346,7 @@ One welcome surface with states, in front of the ordinary page. Shown when `/api
    see when it needs your permission.` Button `Enable approval alerts`, then the instruction
    `Choose Trust in Codex` (terminal: `/hooks`; app: Settings > Hooks). A `What's tracked` disclosure
    lists the limits: a tool call appears when it starts and its result when it finishes, the row says
-   `Last tool` because Codex's files do not say what is running at this moment; cloud tasks are not
+   `Last used` because Codex's files do not say what is running at this moment; cloud tasks are not
    visible.
 5. **Ready**: `Ready for your first session` / `Start a session or send a message in Claude Code.
    We'll confirm when we hear from it.` State line `Settings saved · Waiting for first activity`, then
@@ -1348,15 +1364,20 @@ not start it.
 
 ### Tour (`tour.js`)
 
-Five steps on the sample run, about 40 seconds, opt-in only. Progress shown; `Back`, `Next`, `Skip`
-and Escape always work; it never advances by itself and never opens over real work unasked.
+Five steps on the sample run, about 40 seconds, opt-in only. Progress shown; `Next`, `Skip` and
+Escape always work, `Back` from step 2 on; it never advances by itself and never opens over real
+work unasked.
 
-1. **Live tree**: `Each branch shows who started whom, even across different tools.`
-2. **Needs you**: `Yellow means someone is waiting for your input. Select the alert to find them.`
-   The user clicks the alert to go on.
-3. **Session details**: `Select any session to inspect its activity, model and token usage.`
-4. **History**: `Find previous runs and replay how they unfolded.`
-5. **Show**: `Watch a run come alive, change its style or record a clip.`
+1. **Follow a session across tools**: `Copper circles are Claude. Ice squares are Codex. Follow the
+   branch from “Plumwick offline mode” to “Look for races in the offline queue” to see Claude start
+   Codex.` The two marks are drawn beside the words. The spotlight covers the Name column with its
+   tree lines; the card sits beside it without covering the two named rows.
+2. **Find who needs you**: `Yellow means someone is waiting for your input. Select the alert to find
+   them.` The user clicks the alert to go on.
+3. **See what a session is doing**: `Select any session to inspect its activity, model and token
+   usage.`
+4. **Review past sessions**: `Find previous runs and replay how they unfolded.`
+5. **Watch the run in Show**: `Watch a run come alive, change its style or record a clip.`
 
 ### Empty states
 
@@ -1369,9 +1390,20 @@ Keep the spectacle: type, orbits, glow, panels and the three styles stay as they
 
 - **Identity in the core, status on the rim.** A node's core is a copper circle (Claude) or an ice
   rounded square (Codex). Status is an outer ring with a small glyph at two o'clock: waiting pulses
-  slowly, failed keeps a cross. It must still read in greyscale.
-- **Attention strip:** sessions waiting on the user, each with its name and how long it has waited;
-  clicking one focuses it. Hidden when nobody waits. Live runs only, never during a replay.
+  slowly, failed keeps a cross. It must still read in greyscale and at half size: cores are always
+  solid (glow sits behind them), a dark gap separates core and ring, the ring is round for both
+  tools, and cores have a minimum size (about 14 px, more for the waiting or pinned node, in a
+  901 x 825 Wide window). When a run has both tools the top band carries a key with the real marks
+  and node counts, `● Claude 11   ■ Codex 2`.
+- **Attention strip:** sessions waiting on the user, each with the tool mark, a tag and how long it
+  has waited, in fixed-width digits: `● Claude · session 1 · A-02 · 28s`, or the real name in place
+  of the tag when `Show names` is ticked. Pointing at a tag lights its node and its line back to the
+  core; clicking one focuses it on the Live tab. Hidden when nobody waits. Live runs only, never
+  during a replay, and never in a saved image, a clip, full screen or Clean.
+- **The waiting node's card** stays at least 12 px clear of the node and is joined to it by a fine
+  leader line.
+- **Credit:** `CC-SESSIONTRACKER · © 2026 @WAITINGONTHECAT`, drawn with the frame in `text2`, in
+  every mode and in saved images and clips. It holds no session data.
 - **Pin a node:** clicking a node locks the view on it, lights its ancestry, and filters the event
   panels to it. Click again or Escape to release.
 - **Since last activity** beside each node's runtime in the roster, so long silence shows.
