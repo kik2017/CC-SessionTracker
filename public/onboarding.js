@@ -292,7 +292,7 @@ const SCREENS = {
       el('details', { 'data-key': 'tracked' }, el('summary', { 'data-key': 'tracked-summary' }, 'What\'s tracked'),
         el('ul', {},
           el('li', {}, 'Sessions, their agents, tool calls and token use, from Codex in the terminal, the app and VS Code on this computer.'),
-          el('li', {}, 'Tool calls appear when they finish.'),
+          el('li', {}, 'A tool call appears when it starts, its result when it finishes. The row says “Last tool” because Codex\'s files do not say what is running at this moment.'),
           el('li', {}, 'Waiting for your permission shows only with approval alerts on.'),
           el('li', {}, 'Cloud tasks are not visible.'))),
       noticeLine(),
@@ -403,7 +403,8 @@ const CSS = `
 #onboarding .ob-saved { margin-top: 12px; }
 #onboarding .credit { margin: 0 36px; padding: 12px 0 16px; border-top: 1px solid var(--line); }
 #onboarding .credit a { color: inherit; }
-.ob-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* at the top: below the last line it made every screen one pixel too tall, and so gave it a scrollbar */
+.ob-sr { position: absolute; top: 0; left: 0; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @media (max-width: 600px) {
   #onboarding { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; border: 0; border-radius: 0; }
   #onboarding .ob-body { padding: 4px 20px 28px; }
