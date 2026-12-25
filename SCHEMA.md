@@ -1955,8 +1955,37 @@ period, the 3D cameras, the dot before the label, the roster's order, the rate c
 tour) is a named constant or a single test at the top of its file, so that letting one of them move
 a little at idle is a one-line change.
 
-What each owner found and changed is listed under "As audited", added to this section when the
-audit is in.
+**As audited.** Every element of the host, the three styles and the panels was listed with what
+drove it, and what was moved by the clock alone or by chance was tied to data or made still.
+`docs/what-each-light-means.md` is the lasting record of the result. In short:
+
+- **Styles.** The reactor's rock, orbits, beads and shells, the brain's breathing, sliding layers
+  and bobbing branches, the globe's turn, the symbol columns and the code rain move only while
+  something is working. The brain's timed pulses became one pulse per real tool call. Chance was
+  removed: droplet timing and angles are fixed, a flash sits at the node it belongs to, and the
+  rain is one seeded set.
+- **Panels.** Node snapshots appear on a change, not every 1.6 s. `TOKENS / MIN` prints its
+  sample. The rate charts hold the last 60 s of work at idle. The roster is ordered by need, not
+  turned every 4 s. The 3D cameras move only while something works. The dot before the label is
+  steady and takes the state's colour.
+- **Host.** The callout tours only while two or more agents work. A late first token reading is a
+  baseline, not a minute's use. Compact figures round down. A run that cannot be loaded says so.
+
+The switches, all held still by default:
+
+| File | Names |
+|---|---|
+| `show-reactor.js` | `IDLE_ROCK`, `IDLE_ORBIT`, `IDLE_BREATH`, `IDLE_RAIN`, `RAIN_MOVES`, `HEART_PERIOD`, `HEART_DEPTH` |
+| `show-brain.js` | `IDLE_ROCK`, `IDLE_SWAY`, `IDLE_BREATH`, `HEART_PERIOD`, `HEART_DEPTH` |
+| `show-globe.js` | `IDLE_TURN`, `IDLE_BREATH`, `IDLE_RAIN`, `RAIN_MOVES`, `HEART_PERIOD`, `HEART_DEPTH` |
+| `show.js` | `IDLE_DOT_BEAT`, `IDLE_CALLOUT_TOUR`, `IDLE_WAIT_RING`, `IDLE_RATES_RUN` |
+| `show-hud-frame.js` | `IDLE_DOT_BREATH`, `IDLE_BRACKET_BREATH` |
+| `show-hud-charts.js` | `RATES_HOLD_AT_IDLE`, `ROSTER_IDLE_TURN_SECONDS` |
+| `show-hud-logs.js` | `SNAPSHOTS_PACED_AT_IDLE` |
+| `show-hud-solid.js` | `IDLE_DRIFT` |
+
+Known and left: the animation clock advances by at most 0.25 s a frame, so in a browser tab that is
+throttled to about one frame a second the heartbeat takes about 16 s, not 4.
 
 ### 9.13 "What each light means"
 
