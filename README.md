@@ -8,6 +8,24 @@ This is an unofficial fan project, not affiliated with or endorsed by Anthropic 
 
 [Quick start](#quick-start) · [What works with what](#what-works-with-what) · [Privacy and safety](#privacy-and-safety) · [Platforms and known limits](#platforms-and-known-limits) · [Removing everything](#removing-everything)
 
+## What's new in 0.2.0
+
+- **Codex joins the tree.** OpenAI Codex sessions appear beside Claude Code sessions, once you turn
+  Codex tracking on.
+- **Claude starting Codex.** A Codex thread started by Claude Code's Codex plugin sits under the
+  Claude Code session that started it.
+- **You can see who is waiting.** The `Needs input` banner names the waiting session, however deep
+  it is, and `View session` opens it. Optional Codex hooks add Codex's waits for your permission.
+- **Try it before you connect.** A welcome screen with a Connect button, a five-step tour and a
+  made-up sample run.
+- **Clearer rows.** Each row shows its tool, and a top session shows how it was started. Filter by
+  tool, or hide idle rows with `Show idle`.
+- **More in the Show tab.** A strip of waiting sessions, pinning a node, tokens per tool, a gear
+  menu and replay marks.
+
+The full list is in the [0.2.0 release notes](https://github.com/kik2017/CC-SessionTracker/releases/tag/v0.2.0)
+and in [CHANGELOG.md](CHANGELOG.md).
+
 ![The Show tab in Wide: a glowing brain in the middle, surrounded by an event stream, agent roster, charts and three 3D charts](docs/show-wide.jpg)
 
 <details>
