@@ -702,8 +702,9 @@ Known limits:
 <details>
 <summary>What was tested where</summary>
 
-As of the first release (v0.1.0, 2026-12-24). The parts added in 0.2 and 0.3 have automated tests, run
-on Windows only so far.
+As of the first release (v0.1.0, 2026-12-24). The parts added in 0.2 have automated tests, and so does
+what 0.3 added to the server: waits, downtime, the two feeds, the tool-start reader and the `Interrupt`
+rule. What 0.3 draws on the Live and Show tabs has none. All of these have run on Windows only so far.
 
 | | Windows | Linux | macOS |
 |---|---|---|---|
