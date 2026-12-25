@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What each light means</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #1b1d21; --panel: #22252a; --line: #353a42;
+  --text: #eceef1; --muted: #9ba2ac; --blue: #63adff;
+}
+* { box-sizing: border-box; }
+body { display: flex; flex-direction: column; min-height: 100vh; margin: 0; background: var(--bg); color: var(--text); font: 14px/1.55 system-ui, "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; }
+:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+header { position: sticky; top: 0; height: 48px; display: flex; align-items: center; padding: 0 16px; background: var(--bg); border-bottom: 1px solid var(--line); }
+header a { color: inherit; font-size: 15px; font-weight: 700; text-decoration: none; }
+header a:hover { text-decoration: underline; text-underline-offset: 3px; }
+main { width: 100%; max-width: 860px; margin: 0 auto; padding: 20px 16px 8px; overflow-wrap: break-word; }
+h1, h2, h3, h4, h5, h6 { line-height: 1.3; text-wrap: balance; }
+h1 { margin: 0 0 14px; font-size: 24px; }
+h2 { margin: 30px 0 10px; padding-bottom: 6px; font-size: 18px; border-bottom: 1px solid var(--line); }
+h3 { margin: 22px 0 8px; font-size: 15px; }
+h4, h5, h6 { margin: 18px 0 6px; font-size: 14px; color: var(--muted); }
+p, ul, ol, pre { margin: 0 0 12px; }
+ul, ol { padding-left: 22px; }
+li { margin-bottom: 4px; }
+li > ul, li > ol, li > p { margin: 4px 0 0; }
+hr { border: 0; border-top: 1px solid var(--line); margin: 22px 0; }
+strong { font-weight: 650; }
+code { padding: 0 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; font: 12.5px Consolas, ui-monospace, monospace; overflow-wrap: anywhere; }
+pre { padding: 10px 12px; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 7px; }
+pre code { padding: 0; border: 0; background: none; overflow-wrap: normal; }
+.table { margin: 0 0 16px; overflow-x: auto; border: 1px solid var(--line); border-radius: 7px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { padding: 7px 10px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+th { color: var(--muted); font-size: 12px; font-weight: 600; background: var(--panel); }
+tr:last-child td { border-bottom: 0; }
+.none { color: var(--muted); }
+footer { margin-top: auto; padding: 22px 16px 12px; font-size: 12px; color: var(--muted); }
+footer a { color: inherit; text-underline-offset: 3px; }
+footer a:hover { color: var(--text); }
+@media (max-width: 560px) {
+  main { padding: 16px 12px 8px; }
+  header, footer { padding-left: 12px; padding-right: 12px; }
+  /* no room for columns: each row stands by itself, its cells under one another and named */
+  table, tbody, tr, td { display: block; }
+  thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  tr { padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  tr:last-child { border-bottom: 0; }
+  td { padding: 2px 0; border: 0; overflow-wrap: anywhere; }
+  td:empty { display: none; }
+  td:first-child { font-weight: 650; }
+  td + td::before { content: attr(data-label) ': '; color: var(--muted); font-size: 12px; }
+}
+</style>
+</head>
+<body>
+<header><a href="/">Sessions</a></header>
+<main id="doc" aria-busy="true"><p class="none">Loading…</p></main>
+<footer><a href="https://github.com/kik2017/CC-SessionTracker" target="_blank" rel="noopener noreferrer">CC-SessionTracker</a> · © 2026 @waitingonthecat · <a href="https://github.com/kik2017/CC-SessionTracker/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a></footer>
+<script>
+'use strict';
+// Shows docs/what-each-light-means.md (SCHEMA.md 9.13). Only what is listed here becomes markup:
+// headings, paragraphs, lists, pipe tables, rules, **bold** and `code`. Everything else is shown as the
+// characters it is, because every piece of the file is set as text, never as HTML.
+(() => {
+
+const make = (tag, ...content) => {
+  const el = document.createElement(tag);
+  el.append(...content);
+  return el;
+};
+
+// bold and code within one block's text
+function inline(text) {
+  const out = [], marks = /`([^`]+)`|\*\*(?=\S)((?:`[^`]*`|[^`])+?)\*\*/g;
+  let done = 0;
+  for (let m; (m = marks.exec(text));) {
+    if (m.index > done) out.push(text.slice(done, m.index));
+    out.push(m[1] !== undefined ? make('code', m[1]) : make('strong', ...inline(m[2])));
+    done = marks.lastIndex;
+  }
+  if (done < text.length) out.push(text.slice(done));
+  return out;
+}
+
+const HEADING = /^ {0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/;
+const ITEM = /^(\s*)([-*+]|\d{1,3}[.)])\s+(.*)$/;
+const RULE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
+const FENCE = /^ {0,3}(```|~~~)/;
+const DIVIDER = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
+
+// the cells of a table row; a pipe written as \| stays in its cell
+const cells = line => line.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '')
+  .split(/(?<!\\)\|/).map(cell => cell.replaceAll('\\|', '|').trim());
+const startsTable = (line, next) => line.includes('|') && next !== undefined && next.includes('|') && DIVIDER.test(next);
+
+function table(head, rows) {
+  const row = (tag, values) => make('tr', ...head.map((_, i) => make(tag, ...inline(values[i] ?? ''))));
+  const headRow = row('th', head), names = [...headRow.children].map(th => th.textContent);
+  const bodyRows = rows.map(r => row('td', r));
+  // on a narrow screen the headings are gone, so each cell carries its own
+  for (const tr of bodyRows) [...tr.children].forEach((td, i) => { td.dataset.label = names[i]; });
+  const box = make('div', make('table', make('thead', headRow), make('tbody', ...bodyRows)));
+  box.className = 'table';
+  box.tabIndex = 0;   // a wide table scrolls, by keyboard too
+  return box;
+}
+
+function render(markdown) {
+  const lines = markdown.replace(/^\uFEFF/, '').replace(/<!--[\s\S]*?-->/g, '').replace(/\r\n?/g, '\n').split('\n');
+  const out = document.createDocumentFragment();
+  let para = [];      // lines of the paragraph being read
+  let lists = [];     // open lists, outermost first: { indent, el }
+  let item = null;    // { el, lines }: the list item being read
+
+  const endPara = () => {
+    if (para.length) out.append(make('p', ...inline(para.join(' '))));
+    para = [];
+  };
+  const endItem = () => {
+    if (item?.lines.length) item.el.append(...inline(item.lines.join(' ')));
+    item = null;
+  };
+  const endList = () => { endItem(); lists = []; };
+  const end = () => { endPara(); endList(); };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    let m;
+    if (!line.trim()) {
+      endPara();
+      // a list goes on over a blank line if what follows is another item or is indented
+      let next = i + 1;
+      while (next < lines.length && !lines[next].trim()) next++;
+      if (!lists.length || next === lines.length || !(ITEM.test(lines[next]) || /^\s/.test(lines[next]))) endList();
+      else if (!ITEM.test(lines[next])) {
+        const host = lists.at(-1).el.lastChild;
+        endItem();
+        const more = make('p');
+        host.append(more);
+        item = { el: more, lines: [] };
+      }
+    } else if ((m = FENCE.exec(line))) {
+      end();
+      const code = [];
+      while (++i < lines.length && !lines[i].trim().startsWith(m[1])) code.push(lines[i]);
+      out.append(make('pre', make('code', code.join('\n'))));
+    } else if ((m = HEADING.exec(line))) {
+      end();
+      out.append(make('h' + m[1].length, ...inline(m[2])));
+    } else if (RULE.test(line)) {
+      end();
+      out.append(make('hr'));
+    } else if (startsTable(line, lines[i + 1])) {
+      end();
+      const head = cells(line), rows = [];
+      for (i += 2; i < lines.length && lines[i].includes('|'); i++) rows.push(cells(lines[i]));
+      i--;
+      out.append(table(head, rows));
+    } else if ((m = ITEM.exec(line)) && !(para.length && /\d/.test(m[2]) && parseInt(m[2], 10) !== 1)) {
+      endPara();
+      endItem();
+      const indent = m[1].length, tag = /\d/.test(m[2]) ? 'ol' : 'ul';
+      while (lists.length && indent < lists.at(-1).indent) lists.pop();
+      let top = lists.at(-1);
+      if (top && indent === top.indent && top.el.localName !== tag) { lists.pop(); top = lists.at(-1); }
+      if (!top || indent > top.indent) {
+        const list = make(tag);
+        if (tag === 'ol' && parseInt(m[2], 10) !== 1) list.start = parseInt(m[2], 10);
+        if (top) top.el.lastChild.append(list); else out.append(list);
+        lists.push(top = { indent, el: list });
+      }
+      const li = make('li');
+      top.el.append(li);
+      item = { el: li, lines: [m[3].trim()] };
+    } else if (item) item.lines.push(line.trim());
+    else { endList(); para.push(line.trim()); }
+  }
+  end();
+  return out;
+}
+
+async function show() {
+  const doc = document.getElementById('doc');
+  let text = '';
+  try {
+    const reply = await fetch('/lights.md', { cache: 'no-store' });
+    if (reply.ok) text = await reply.text();
+  } catch { /* the same words: there is nothing to show */ }
+  doc.removeAttribute('aria-busy');
+  if (!text.trim()) {
+    const none = make('p', 'This page is not available.');
+    none.className = 'none';
+    return doc.replaceChildren(make('h1', 'What each light means'), none);
+  }
+  const body = render(text);
+  if (!body.querySelector('h1')) body.prepend(make('h1', 'What each light means'));
+  doc.replaceChildren(body);
+}
+
+show();
+
+})();
+</script>
+</body>
+</html>
