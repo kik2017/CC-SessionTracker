@@ -1321,7 +1321,9 @@ One welcome surface with states, in front of the ordinary page. Shown when `/api
    `Want approval alerts too?` / `Codex already shares activity through local files. Enable alerts to
    see when it needs your permission.` Button `Enable approval alerts`, then the instruction
    `Choose Trust in Codex` (terminal: `/hooks`; app: Settings > Hooks). A `What's tracked` disclosure
-   lists the limits: tool calls appear when they finish; cloud tasks are not visible.
+   lists the limits: a tool call appears when it starts and its result when it finishes, the row says
+   `Last tool` because Codex's files do not say what is running at this moment; cloud tasks are not
+   visible.
 5. **Ready**: `Ready for your first session` / `Start a session or send a message in Claude Code.
    We'll confirm when we hear from it.` State line `Settings saved · Waiting for first activity`, then
    `First activity received ✓`. `Open dashboard` is available at once. No spinner without end, no
