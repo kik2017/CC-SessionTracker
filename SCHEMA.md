@@ -1423,3 +1423,324 @@ Keep the spectacle: type, orbits, glow, panels and the three styles stay as they
 
 Not taken from the review: removing the Node Snapshots, Agent Space and Activity Terrain panels. The
 dense panels were asked for by the owner and are part of the look.
+
+---
+
+## 9. 0.3: the cat, the wait timer, the recap card, and trust
+
+Everything in sections 1 to 8 still holds. This section adds fields, one endpoint and four page parts.
+Nothing here changes the meaning of an old log, and a log written by 0.3 is still read by 0.2.0: the
+one new event has no `sid`, which 0.2.0 ignores, and the new field on `ServerStart` is not looked at.
+
+### Who owns what in this round
+
+One owner per file. Nobody edits a file they do not own; a needed change is reported to the architect.
+
+| Owner | Files |
+|---|---|
+| architect | `SCHEMA.md`, `package.json`, merges, the placeholder versions named below |
+| core | `lib/tree.mjs`, `lib/stats.mjs`, `server.mjs`, `lib/sources.mjs`, `lib/normalize.mjs`, `sample/**`, `scripts/make-sample.mjs`, `test/tree.test.mjs`, `test/multi.test.mjs`, `test/codex.test.mjs`, new `test/stats.test.mjs`, new `test/fixtures/log-0.3.jsonl` |
+| setup | `lib/hooks.mjs`, `hooks.mjs`, `lib/setup.mjs`, `lib/paths.mjs`, `lib/config.mjs`, `cli.mjs`, `hook-forward.mjs`, `test/setup.test.mjs`, `test/platform.test.mjs`, `test/security.test.mjs` |
+| cat | `public/mascot/**` |
+| recap | `public/recap.js` |
+| page | `public/index.html`, `public/onboarding.js`, `public/tour.js` |
+| docs (after the rest is merged) | `README.md`, `CHANGELOG.md`, `docs/**`, `FINDINGS.md` |
+
+Placeholder versions are on the branch before anyone starts, so each owner can build against the
+others: `lib/stats.mjs` and the `/api/stats` route (fixed made-up figures), `state.heard` (all null),
+the static routes of 9.8, and unchanged copies of the cat's drawing and sound code in
+`public/mascot/`.
+
+The rules of section 7 for build sessions apply unchanged: never read the real `~/.claude` or
+`~/.codex`, never write a real settings file, never touch port 58431; tests and trial servers run on
+made-up data in the session's own temp folder, on a five-digit port from 58433 up.
+
+### 9.1 Downtime: what is logged
+
+The dashboard only knows what happened while it ran. From 0.3 the log says when it did not.
+
+- **The heartbeat file.** `alive` in the data folder holds one number: the epoch ms at which the
+  server last knew it was running. The server writes it when it starts listening (after reading the
+  old value) and every 30 s. It is not part of the log and is never replayed; it exists only so the
+  next start can say when the previous run ended. Mode 0600. A missing or unreadable file is no error.
+- **`ServerStart` gains `alive`**: the number read from that file at start, when it is a finite
+  number not after `ts`. Absent otherwise, and in every log written before 0.3.
+- **New synthetic event `Gap`** (`src: "server"`, fields `from`, `ts`): the server's own 5 s tick
+  found that it had not run since `from`, more than 60 s ago. The computer was asleep, or the process
+  was frozen. Logged once, when the tick runs again. It has no `sid`.
+
+| `ev` | `src` | Extra fields | Meaning |
+|---|---|---|---|
+| `ServerStart` | `server` | `alive` (optional) | As before. `alive`: when the previous run was last known to be running. |
+| `Gap` | `server` | `from` | The server did not run between `from` and `ts`. |
+
+**A downtime** is a stretch `{ from, to, why }` during which nothing was recorded:
+
+| From the event | `from` | `to` | `why` |
+|---|---|---|---|
+| `ServerStart` with `alive` | the later of `alive` and the `ts` of the last logged event before it | its `ts` | `stopped` |
+| `ServerStart` without `alive` (an older log) | the `ts` of the last logged event before it | its `ts` | `stopped` |
+| `Gap` | its `from`, or the `ts` of the last logged event before it if that is later | its `ts` | `asleep` |
+
+The first event of a log makes no downtime. A downtime shorter than 1 s is dropped. The rule for an
+older log overstates downtime (the server may have run on in silence), which is the safe direction:
+a wait is cut short, never stretched. `Tick` events are not logged and do not count as "the last
+logged event".
+
+### 9.2 Waits, and the wait-time rule
+
+**A wait** is one stay of one node in `waiting`: from its `waitingSince` until the event that takes
+it out of `waiting` (the same clock the node's times use: `at` when the event has one, else `ts`;
+never before its start). It belongs to the node, whatever its kind or app.
+
+**A wait is never counted through a downtime.** When a downtime begins, every wait then open ends,
+for counting, at the downtime's `from`. The node itself is left as it is: it still says `waiting`
+in the tree until its next event, exactly as in 0.2, because the dashboard cannot know what happened
+while it was away. That stay is not counted again after the downtime, however long the node goes on
+saying `waiting`. A new stay in `waiting` (a later `PermissionRequest`) is a new wait.
+
+**Wait time** over a period is the length of the union of the waits inside it: the time during
+which at least one node was waiting. Two nodes waiting together are counted once. A wait still open
+is counted up to now.
+
+The reducer keeps every finished wait as `{ id, app, from, to }` (`state.waits`, in the order they
+ended) and every downtime (`state.downs`, in order), for as long as the log is replayed. Neither is
+sent to the page as a list; they feed 9.3 only.
+
+Known limit, to be stated in the README: a real wait that spans a restart or a sleep is counted only
+up to that moment, so the figure can be too low and is never too high.
+
+### 9.3 The stats feed: `GET /api/stats`
+
+Numbers and times only. No name, path, prompt, command, id or tool name is in this answer, so
+nothing built from it (the timer, the recap card) can leak one. Computed from the reducer's state,
+never by reading the log again; it must answer quickly on a log of 100,000 events. With `sample=1`
+it answers from the sample's state.
+
+```jsonc
+{
+  "now": 1798019904655,
+  "sample": false,
+  "today": Period,
+  "week": Period
+}
+
+// Period
+{
+  "from": 1797984000000,   // today: the server's local midnight. week: local midnight six days earlier
+                           //   (today and the six days before it). Sample: the sample's first event, for both.
+  "to": 1798019904655,     // now
+  "sessions": 7,           // session nodes, either app, placeholders left out, with an event in the period
+  "agents": 23,            // subagent and teammate nodes, spawned Codex threads included, with an event in
+                           //   the period. Workflow nodes are groupings and are not counted.
+  "apps": { "claude": 6, "codex": 1 },   // those sessions per app; an app with none is left out
+  "tokens": { "total": 4400000, "estimated": true },
+  "tools": 412,            // tool calls begun in the period (PreToolUse), on any node
+  "wait": {
+    "ms": 2820000,         // wait time in the period, by the rule of 9.2, up to "now"
+    "count": 3,            // waits with any part in the period
+    "longestMs": 1260000,  // the longest single wait, counting only its part inside the period
+    "open": true           // a counted wait is open at "now": the page may count on from "ms" by itself
+  },
+  "down": {
+    "ms": 7200000,         // time in the period that was not recorded: the downtimes of 9.1, plus the
+                           //   part of the period before the log's first event
+    "count": 2             // how many separate stretches that was
+  }
+}
+```
+
+- "With an event in the period" means the node's `lastEventAt` is at or after `from`. Periods end now.
+- **Tokens** in a period are the rises in each node's own total (helpers included, as in section 3)
+  that the dashboard read during the period, placed at the reading's own time (`at`, else `ts`). A
+  node's first reading counts whole only when the node was seen from its start (an agent, or a
+  session with `fromStart`); for a session that was already running it is a baseline and counts
+  nothing. `estimated` is true when any node counted in the period is still running, has a partly
+  read transcript, or should have a figure and has none.
+- **Tools** and token rises are kept in 15-minute slots of epoch time, which every time zone's
+  midnight falls on, so no figure needs the log again.
+- A figure that cannot be stood behind is not in the feed: there are no durations of sessions or
+  agents, because an interrupted or lost one never reports its end.
+- The sample: `scripts/make-sample.mjs` gives the sample run two finished waits that overlap each
+  other, as well as the wait still open at its end, so the union rule can be checked by hand. The
+  expected figures are written as a comment in that script and asserted in `test/stats.test.mjs`.
+  The sample holds no downtime.
+
+`lib/stats.mjs` exports `periodStats(state, { now, sample = false, firstTs })` returning the object
+above; `server.mjs` picks the state and calls it. Its helpers for the union are exported for tests.
+
+### 9.4 The connection check
+
+Setup shows, for each tool, whether a real event has ever arrived and when the last one did. "Real"
+means it went through the real log; the sample lives in a state of its own and can never count.
+
+The reducer keeps `state.heard`, filled during replay and live:
+
+```js
+state.heard = {
+  claude: { hook: null },                          // each is null, or { first, last, count }
+  codex:  { hook: null, files: null, ask: null },  // epoch ms of the log's own clock (ts)
+};
+```
+
+| Key | Counts |
+|---|---|
+| `claude.hook` | an event with `src: "hook"` whose app is not `codex` |
+| `codex.hook` | an event with `src: "hook"` and `app: "codex"`: any of the three Codex hooks ran, so they are installed and trusted |
+| `codex.ask` | of those, the `PermissionRequest` events: an approval alert was seen working |
+| `codex.files` | an event with `src: "codex"`: a record read from a Codex session file |
+
+`ToolStatus` (7.6) gains `"heard"`: for `claude` `{ hook }`, for `codex` `{ hook, files, ask }`, each
+`null` or `{ first, last, count }`. `lastEventAt`, `sessions` and the rest are unchanged.
+
+### 9.5 The `Interrupt` hook and its version rule
+
+Claude Code 2.1.335 and later sends `Interrupt` when an interrupt ends the main conversation's turn
+(Esc). The reducer has understood it since 0.2 (7.9): the session becomes `idle`. An older Claude
+Code that finds the event name in the settings file opens every interactive session with a warning,
+so the installer adds the hook only when it can see that every Claude Code in recent use here is
+new enough.
+
+- **Reading the version** (`claudeVersion(env)` in `lib/hooks.mjs`, never throws): look at the
+  session transcripts directly inside `projects/*/` of Claude Code's folder that were modified in
+  the last 7 days, the 30 newest at most. In each, find the last line that is a JSON object with a
+  top-level string `version` of the form `N.N.N`, reading at most the final 256 KB. Only that field
+  is used and nothing is stored. The answer is the **lowest** version found, or `null` when no file
+  gave one. At most 5,000 files are looked at, and the answer is kept for 60 s.
+- **Eligible** means that answer is not `null` and is at least `2.1.335`, compared part by part as
+  numbers. When the version cannot be read the hook is not installed.
+- **Install** (`hooks install`, `POST /api/setup/hooks` with `install`): when eligible, add one
+  entry under `Interrupt` of the same kind as the other HTTP events (`type: "http"`, the same URL,
+  `timeout: 2`, no matcher). When not eligible, add none and take out one of ours that is there.
+  `added` names `Interrupt` when it was newly added; `note` says in one sentence why it was left
+  out, when it was. `hooks show` and the preview say which of the two will happen.
+- **Remove** takes it out with the rest.
+- **Status.** `Interrupt` never appears in `hooks` or `missing`, so nobody is told their connection
+  is partial because of it. `ToolStatus` for `claude` gains:
+
+```jsonc
+"version": "2.1.355",     // the lowest version in recent use, or null
+"interrupt": "off"        // "on": our entry is in the file and reaches this dashboard
+                          // "off": eligible, not installed (Setup offers to add it)
+                          // "old": the version is below 2.1.335, not installed
+                          // "unknown": the version could not be read, not installed
+```
+
+### 9.6 Files the server serves, and what the page shares
+
+New static routes, all from `public/`: `/mascot/cat.js`, `/mascot/sounds.js`,
+`/mascot/companion.js`, `/recap.js`. A file that is missing answers 404 and its part of the page
+simply does not appear.
+
+`index.html` loads, after the Show files and before `onboarding.js`: `/mascot/cat.js`,
+`/mascot/sounds.js`, `/mascot/companion.js`, `/recap.js`. It adds to `window.CCDash`:
+
+```js
+CCDash.onState(fn)   // fn(snapshot) for every snapshot the page shows on Live, real or sample, and
+                     // fn(null) when the connection to the server is lost. Called at once with the
+                     // latest one when there is one.
+```
+
+and one strip on the Live tab, above the tree's toolbar, shown on Live only:
+
+```html
+<div id="companion">
+  <div id="cat"></div>          <!-- the cat's slot: everything inside is companion.js's -->
+  <div id="waitTimer"></div>    <!-- 9.8, the page's own -->
+  <button id="recapButton" type="button">Recap</button>   <!-- calls window.Recap?.open() -->
+</div>
+```
+
+The page hides `#recapButton` when `window.Recap` is missing, and the strip still works with an
+empty `#cat`. At a narrow width the strip wraps; it never pushes the tree off the first screen
+(at 375 px wide it is at most 120 px high).
+
+### 9.7 The cat (`public/mascot/`)
+
+`cat.js` draws him (`window.Cats.cat(g, mood, 'orange', age, opts)`, a unit box with his feet at
+the origin), `sounds.js` synthesises his sounds (`window.CatSounds`), `companion.js` is his life on
+the Live tab. Each file starts with a short header naming him as the @waitingonthecat mascot, and
+`public/mascot/README.md` says in one place what the licence question is, so that either answer
+means editing that folder only. Original art and synthesised sound; nothing is downloaded and no
+image or sound file is shipped.
+
+**States.** He reads the tree and nothing else: the snapshots from `CCDash.onState`. He has no
+other trigger, so he can never react to a wait the dashboard has not detected. A Codex node is
+`waiting` only through a Codex approval hook (7.4), so he taps for Codex only when approval alerts
+are really connected.
+
+| State | When | Pose |
+|---|---|---|
+| asleep | no node in the snapshot is `working` or `waiting`; also when there is no snapshot or the connection is lost | `sleep` (new: curled up, eyes shut, slow breathing, drifting z's) |
+| typing | at least one node is `working` and none is `waiting` | `type` |
+| tapping | at least one node is `waiting` | `tap` |
+
+Every node of the snapshot counts, whatever the tree's filters hide. He follows the sample run in
+sample mode. He is on the Live tab only and does not animate while his slot is not on screen or the
+page is hidden. A change of state takes at most 0.4 s.
+
+**Reduced motion.** When the system asks for it, he is a still picture of the pose for his state,
+redrawn only when the state changes: no loop, no drifting z's, no tapping paw.
+
+**Meow.** Off until the user turns it on. With it on, a meow plays when a new wait begins: a node
+that is `waiting` with a `waitingSince` the page has not seen in an earlier snapshot. Waits already
+there in the first snapshot after the page loads, after sample mode is switched, or after the
+connection comes back make no sound. One meow per wait, and at most one meow in any 10 s, so several
+sessions asking at once meow once. It plays when the tab is in the background too. If the browser
+has not yet allowed sound (no click or key on the page since it loaded), the meow is skipped and
+the sound button says so; nothing is queued. The sound is the existing `meow` effect.
+
+**Controls**, inside his slot: a sound button (`Meow on new waits`, pressed or not) and `Hide cat`.
+Hidden, the slot holds only a small `Show cat` button and nothing is drawn or played. Both choices
+are remembered in the browser (`localStorage` keys `cat.show`, default true, and `cat.sound`,
+default false).
+
+**Size.** About 96 CSS px tall at a desktop width, 64 at 560 px and under, drawn at the device's
+pixel scale (at most 2).
+
+### 9.8 The wait timer (`#waitTimer`, page)
+
+One line on the Live tab, from `today` of `/api/stats`:
+
+- `Waited for you today: 47 min`, then muted `3 waits · longest 21 min`.
+- No waits: `Nothing has waited for you today.`
+- With `down.ms` of a minute or more, muted, after the rest: `dashboard off for 2 h 10 min today`.
+  Its tooltip: `Waits are counted only while the dashboard is running.`
+- In sample mode the line reads `Waited for you in this sample: …`.
+- Durations: under a minute `42 s`; under an hour `47 min`; else `1 h 12 min`.
+
+The page asks again when a snapshot arrives (at most once in 5 s) and at least once a minute, and
+while `wait.open` is true it counts on by itself between answers. The figure is the server's; the
+page never works out a wait from the tree.
+
+### 9.9 The recap card (`public/recap.js`)
+
+`window.Recap = { open(period) }` opens a dialog over the page: a preview, `Today` / `This week`,
+`Portrait` / `Square`, `Save PNG`, `Close` (Escape closes; focus returns to the button). It reads
+`CCDash.api('/api/stats')` when it opens and when the period is switched, and draws on a canvas.
+
+- **Shapes:** portrait 1080 x 1350, square 1080 x 1080. The saved file is the canvas at that size:
+  `recap-today-20261226.png`, `recap-week-20261226.png`.
+- **On the card,** from the stats feed only: the title `MY AI TODAY` or `MY AI THIS WEEK`; the date
+  or the date range; `Sessions`, `Agents`, `Tokens` (with `≈` before it when estimated),
+  `Tool calls`; `Waited on me` with the wait time, and beneath it `3 waits · longest 21 min`; when
+  both tools had sessions, the two tool marks with their counts. The cat: tapping when the wait time
+  is a minute or more, otherwise in his sunglasses, drawn as a still.
+- **The foot of the card:** `Recorded activity`, and when `down.ms` is a minute or more,
+  `· dashboard off for 2 h 10 min of this period`. Then the credit, the same words as the Show
+  picture: `CC-SESSIONTRACKER · © 2026 @WAITINGONTHECAT`.
+- **Sample mode:** a band across the card reading `SAMPLE DATA`, part of the saved picture.
+- **Never on it:** a name, a path, a prompt, a command, an id. The card is drawn from 9.3 alone and
+  `recap.js` reads no other endpoint and nothing from the page's tree.
+- Colours come from `ShowTheme` (section 6); system fonts only.
+
+### 9.10 Contrast
+
+The `working below` count on a row that is waiting, selected and collapsed reaches at least 4.5:1
+against the row (it was 4.45:1).
+
+### 9.11 Not in this round
+
+Wait marks in a replay, a history of waits per run, per-day charts, any figure in money, stuck
+detection, rebuilding missed events from the tools' files. `Interrupt` for Codex: Codex already
+reports an aborted turn in its session file (7.1).
