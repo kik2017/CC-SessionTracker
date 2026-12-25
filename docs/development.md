@@ -53,8 +53,9 @@ The server replays the sample into a state of its own and never writes it to you
 npm test
 ```
 
-It runs `test/*.test.mjs` and needs Node 21 or newer, which expands that pattern itself. On Node 20 use
-`node --test`, as the GitHub workflow does.
+It runs every `test/*.test.mjs` through `scripts/test.mjs`, which names the files itself, so it works
+on Node 20 too and ignores test files in folders that are not the project's. The GitHub workflow
+runs a bare `node --test`, which finds the same files in a clean checkout.
 
 | Test file | What it covers |
 |---|---|

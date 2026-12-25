@@ -63,20 +63,24 @@ mode that writes no `ordinal`; the reader then counts lines instead.
 commands. The reader stores only the command line or the changed paths it finds in that program,
 never the program itself, and counts the `exec` as failed if any command in it failed.
 
-- Many `exec` inputs name no tool at all (123 of 192 in the files this was checked against; the cause
-  is not known). Such a call shows as `Shell` with no summary while it runs and gets its real name and
-  summary from the finished items, so a `PostToolUse` can differ from its `PreToolUse` in name and
-  summary. They share `tool.id`.
+- Many `exec` inputs never mention `tools` at all (123 of 192 in the files this was checked against;
+  the cause is not known, and the public 0.179.0 source does not explain it). When such a program
+  holds a `cmd: '…'`, the reader shows that command while it runs; otherwise the call shows as `Shell`
+  with no summary. Either way it gets its real name and summary from the finished items, so a
+  `PostToolUse` can differ from its `PreToolUse` in name and summary. They share `tool.id`.
+- `encrypted_content` on a tool call sits beside a readable `input`; it does not replace it.
 - Items produced inside a program (`CommandExecution`, `FileChange`) carry ids of their own that do not
   match the `call_id`; they belong to the program that is open at that moment.
 - Other tool names seen, stored by name with an empty summary: `view_image`, `write_stdin`,
   `wait_agent`, `spawn_agent`, `list_agents`, `send_message`, `list_agent_models`, `sleep`.
 
-## Spawned threads
+## Copied history
 
-A spawned thread's file can begin with records copied from its parent. `session_meta` then holds
-`subagent_history_start_ordinal`, the ordinal where the thread's own records begin. The copied token
-total is included in the child's totals, so the reader subtracts it.
+Seen: a thread's file can begin with records copied from its parent. `session_meta` then holds
+`subagent_history_start_ordinal`, the ordinal where the thread's own records begin, and the thread's
+`token_count` figures include the copied total, so the reader subtracts it. In the files this was
+checked against, only guardian helper threads had copied history (6 of 11); none of the 7 spawned
+threads did. The subtraction therefore lowers the parent's `helpers` total.
 
 `turn_context` can arrive several records after `task_started`; a turn's model and effort are known
 only then.

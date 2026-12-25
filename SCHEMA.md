@@ -1231,6 +1231,12 @@ Where 7.1 to 7.7 were silent or wrong, this is what the code does. These lines w
 
 **Setup API**
 
+- What the guard is for: it stops a web page in the user's browser from changing anything, which is
+  the attack a local server is exposed to. It does not stop another program on the same computer: a
+  non-browser client can read the token from `GET /api/setup` and send any `Origin`. Such a program
+  can only pick from the fixed lists (install or remove this dashboard's own hooks, turn Codex reading
+  on or off); it cannot choose a path or a command. On a computer with several user accounts, another
+  account can reach `127.0.0.1` too, as it already could read the page in 0.1.
 - `ctx` is `{ port, dataDir, version, setConfig, codex, state, token, config }`; `config` is a getter,
   read on every request. `setConfig(patch)` takes only the booleans `codex` and `onboarded`, saves
   first, and throws without changing anything when it cannot save.
