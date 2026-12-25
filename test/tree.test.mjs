@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { normalize, redact } from '../lib/normalize.mjs';
 import { apply, createState, nodeDetail, runList, runTree, snapshot } from '../lib/tree.mjs';
+import { waitList } from '../lib/stats.mjs';
 
 const T0 = 1_800_000_000_000;
 const SID = '11111111-aaaa-bbbb-cccc-000000000001';
@@ -707,6 +708,25 @@ test('waitCut marks a waiting node whose stay a downtime cut, until it leaves wa
   assert.deepEqual(cutMarks(w), []);
   server(w, 300, 'Gap', { from: ms(200) });
   assert.deepEqual(cutMarks(w), ['a:a2:true', `s:${SID}:true`]);
+});
+
+test('asked again after a cut, the node\'s clock starts with the new question, as the feed\'s wait does', () => {
+  const w = world();
+  begin(w);
+  const node = () => w.node(`s:${SID}`);
+  bashAsk(w, 10);
+  bashAsk(w, 20);
+  assert.equal(node().waitingSince, ms(10), 'the same wait: the clock stays');
+  server(w, 100, 'ServerStart', { alive: ms(50) });
+  w.hook(110, 'Notification', { notification_type: 'permission_prompt' });
+  assert.deepEqual([node().waitingSince, cutMarks(w)], [ms(10), [`s:${SID}:true`]], 'a reminder moves nothing');
+  bashAsk(w, 200);
+  assert.deepEqual([node().status, node().waitingSince, cutMarks(w)], ['waiting', ms(200), []]);
+  assert.equal(w.snap(260).nodes[0].waitingSince, ms(200));
+  const open = waitList(w.state, { now: ms(260) }).items.find(i => i.type === 'wait' && i.open);
+  assert.deepEqual([open.from, open.ms], [ms(200), 60_000]);
+  bashAsk(w, 230);
+  assert.equal(node().waitingSince, ms(200));
 });
 
 test('a closed run\'s copy is marked only if its own stay was cut', () => {
