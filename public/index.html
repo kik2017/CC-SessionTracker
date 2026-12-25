@@ -28,13 +28,14 @@ window.CCDash = (() => {
       return path + (path.includes('?') ? '&' : '?') + 'sample=1';
     },
     focusNode(id) { return !!this.page?.goTo(id); },
-    // a length of waiting or downtime as the wait timer and its receipt write it (9.8): never rounded up
+    // a length of waiting or downtime as the wait timer writes it (9.8): rounded down, never up
     brief(ms) {
       const s = Math.max(0, Math.floor(ms / 1000));
       if (s < 60) return `${s} s`;
       return s < 3600 ? `${Math.floor(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.floor(s / 60) % 60} min`;
     },
-    waitCount(count, longestMs) { return `${count} ${count === 1 ? 'wait' : 'waits'} · longest ${this.brief(longestMs)}`; },
+    // `longest` comes written already: the receipt writes it with seconds
+    waitCount(count, longest) { return `${count} ${count === 1 ? 'wait' : 'waits'} · longest ${longest}`; },
     page: null,   // what onboarding.js and tour.js may do to the page; filled in by the script below
   };
 })();
@@ -892,7 +893,7 @@ function renderWait() {
     figure.textContent = CCDash.brief(wait.ms + more);
     parts.push(['', [`Waited for you ${period}: `, figure]]);
     // a single open wait is also the longest one
-    if (wait.longestMs !== undefined) parts.push(['more', [CCDash.waitCount(wait.count, wait.longestMs + (wait.count === 1 ? more : 0))]]);
+    if (wait.longestMs !== undefined) parts.push(['more', [CCDash.waitCount(wait.count, CCDash.brief(wait.longestMs + (wait.count === 1 ? more : 0)))]]);
   }
   if (down?.ms >= 60000) parts.push(['more', [`dashboard off for ${CCDash.brief(down.ms)} ${period}`], 'Waits are counted only while the dashboard is running.']);
 
