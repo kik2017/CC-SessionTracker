@@ -1561,8 +1561,9 @@ The reducer keeps every finished wait as `{ id, app, from, to, start, end, cut }
 the order they ended; `start` and `end` as in 9.3) and every downtime (`state.downs`, in order), for as long as the log is replayed. Neither is
 sent to the page as a list; they feed 9.3 only.
 
-Known limit, to be stated in the README: a real wait that spans a restart or a sleep is counted only
-up to that moment, so the figure can be too low and is never too high.
+Known limit, stated in the README and in "What each light means": a real wait that spans a restart
+or a sleep is counted only up to that moment, so downtime can make the figure too low and never too
+high. The only things that can make it too high are the limits listed under "Where a wait ends".
 
 ### 9.3 The two feeds: `GET /api/stats` and `GET /api/waits`
 
