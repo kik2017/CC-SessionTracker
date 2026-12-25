@@ -291,7 +291,9 @@
     const { w, h, safe, zoom = 1 } = scene;
     const coreY = safe.y + safe.h * 0.505;
     const left = cx / zoom - 16, right = (w - cx) / zoom - 16;
-    const up = cy - (coreY - coreY / zoom) - 16, down = coreY + (h - coreY) / zoom - 16 - cy;
+    // below, the safe box ends where the host's own card and gauges begin
+    const foot = Math.min(h, safe.y + safe.h);
+    const up = cy - (coreY - coreY / zoom) - 16, down = coreY + (foot - coreY) / zoom - 16 - cy;
     const ease = (d, room) => {
       const limit = Math.max(1, room), knee = limit * 0.82, past = Math.abs(d) - knee;
       return past <= 0 ? d : Math.sign(d) * (knee + (limit - knee) * (1 - Math.exp(-past / (limit - knee))));
