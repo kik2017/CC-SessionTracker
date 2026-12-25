@@ -234,6 +234,85 @@ test('the preview is what show prints, with the file and where its backup goes',
   assert.ok(!fs.existsSync(now.backup));
 });
 
+// ---- when a file cannot be changed ----
+
+// An error as node:fs gives it, and a way to make one of its functions fail with it.
+const fsError = (code, syscall, file) => Object.assign(new Error(`${code}: made to fail, ${syscall} '${file}'`), { code, syscall, path: file });
+const contents = dir => Object.fromEntries(fs.readdirSync(dir).sort().map(n => [n, fs.readFileSync(path.join(dir, n), 'utf8')]));
+const notRoot = { skip: process.getuid?.() === 0 && 'root may write anything' };
+
+// Every state a change can start from: [what is in the folder, what to do]
+function* changes(tool) {
+  for (const [name, action, prepare] of [
+    ['install', installHooks, () => {}],
+    ['install over an older backup', installHooks, box => { installHooks(tool, box); removeHooks(tool, box); }],
+    ['remove', removeHooks, box => installHooks(tool, box)],
+    ['remove from a file the installer made', removeHooks, box => { fs.rmSync(box.where); installHooks(tool, box); }],
+  ]) {
+    const box = sandbox();
+    box.where = tool === 'codex' ? box.file : box.settings;
+    write(box.where, { hooks: { Stop: [{ hooks: [say] }] } });
+    prepare(box);
+    yield { name, box, change: () => action(tool, { env: box.env }) };
+  }
+}
+
+for (const tool of ['claude', 'codex']) {
+  test(`${tool}: a read-only file is refused in plain words, and no backup is left`, notRoot, () => {
+    for (const { name, box, change } of changes(tool)) {
+      const before = contents(box.home);
+      fs.chmodSync(box.where, 0o444);
+      assert.throws(change, err => err.message.includes(`not allowed to change ${box.where}`) && /read-only or protected.*\((EPERM|EACCES)\)$/.test(err.message), name);
+      const result = run(box.env, name.split(' ')[0], '--tool', tool);
+      fs.chmodSync(box.where, 0o644);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /^You are not allowed to change .*\nYour (settings|hooks) file was not changed\.\n$/);
+      assert.deepEqual(contents(box.home), before, name);
+    }
+  });
+
+  test(`${tool}: a change that fails half way leaves no new backup, and keeps the older ones`, t => {
+    t.mock.method(Atomics, 'wait', () => 'timed-out'); // no need to wait for a lock that will not go away
+    for (const { name, box, change } of changes(tool)) {
+      const before = contents(box.home);
+      const deletes = name.endsWith('made');
+      const cases = [
+        [deletes ? 'unlinkSync' : 'renameSync', 'EBUSY', 'rename', /^Another program is using .*\(EBUSY\)$/],
+        [deletes ? 'unlinkSync' : 'renameSync', 'EPERM', 'rename', windows ? /^Another program is using .*\(EPERM\)$/ : /^You are not allowed to change .*\(EPERM\)$/],
+        [deletes ? 'copyFileSync' : 'fsyncSync', 'ENOSPC', 'write', /^The disk is full, .*\(ENOSPC\)$/],
+        [deletes ? 'unlinkSync' : 'renameSync', 'EIO', 'rename', /^EIO: made to fail/],
+      ];
+      for (const [fn, code, syscall, message] of cases) {
+        const broken = t.mock.method(fs, fn, () => { throw fsError(code, syscall, box.where); });
+        assert.throws(change, err => message.test(err.message) && err.message.includes(box.where) && err.code === code, `${name}: ${code}`);
+        assert.ok(broken.mock.callCount() > 0, `${name}: ${fn} was reached`);
+        broken.mock.restore();
+        assert.deepEqual(contents(box.home), before, `${name}: ${code}`);
+      }
+      assert.equal(change().changed, true, 'and it works once nothing is in the way');
+    }
+  });
+
+  test(`${tool}: a folder that cannot be made is named`, () => {
+    const box = sandbox();
+    const inTheWay = path.join(box.home, 'a file');
+    write(inTheWay, 'x');
+    const file = path.join(inTheWay, 'below', 'x.json');
+    const env = { ...box.env, [tool === 'codex' ? 'CCDASH_CODEX_HOOKS' : 'CCDASH_SETTINGS']: file };
+    assert.throws(() => installHooks(tool, { env }), err => err.message.includes(file) && /the folder .* does not exist and could not be made.*\((ENOENT|ENOTDIR|EEXIST)\)$/.test(err.message));
+  });
+}
+
+test('the choices: a file that cannot be written says so in plain words', notRoot, () => {
+  const dir = temp();
+  const file = path.join(dir, 'config.json');
+  saveConfig(dir, { codex: true });
+  fs.chmodSync(file, 0o444);
+  assert.throws(() => saveConfig(dir, {}), err => err.message.includes(`not allowed to change ${file}`));
+  fs.chmodSync(file, 0o644);
+  assert.deepEqual(loadConfig(dir), { codex: true, onboarded: false });
+});
+
 // ---- the forwarder ----
 
 async function forward(command, args, options, input) {
@@ -460,6 +539,21 @@ test('the page can connect and disconnect each tool, and only in the files the i
   assert.equal(broken.status, 409);
   assert.match(broken.body.error, /not valid JSON/);
   assert.equal(fs.readFileSync(file, 'utf8'), '{ "hooks');
+});
+
+test('the page is told in plain words that a file is read-only, and nothing is left behind', notRoot, async t => {
+  const { home, settings, file, post } = await api(t);
+  for (const [tool, where] of [['claude', settings], ['codex', file]]) {
+    write(where, { hooks: {} });
+    const before = contents(home);
+    fs.chmodSync(where, 0o444);
+    const { status, body } = await post('/api/setup/hooks', { tool, action: 'install' });
+    fs.chmodSync(where, 0o644);
+    assert.equal(status, 409);
+    assert.deepEqual(Object.keys(body), ['ok', 'error']);
+    assert.ok(body.error.startsWith(`You are not allowed to change ${where}`), body.error);
+    assert.deepEqual(contents(home), before);
+  }
 });
 
 test('the page can store its choices', async t => {
