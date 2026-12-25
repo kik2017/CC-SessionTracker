@@ -7,6 +7,7 @@
 - A welcome screen with a Connect button, a five-step tour and a made-up sample run.
 - Each row shows its tool and where it runs; filter by tool, and hide idle rows with `Show idle`.
 - Show tab: a strip of waiting sessions, pinning a node, tokens per tool, a gear menu and replay marks.
+- A small credit line on the page and inside the Show tab's picture.
 
 ## 0.1.1 (2026-12-24)
 

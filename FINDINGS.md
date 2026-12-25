@@ -260,15 +260,17 @@ received, so the dashboard's handling of one is built from the source and docume
 
 No. Its input is a short JavaScript program that calls `tools.exec_command`, `tools.apply_patch` and
 others, so one `exec` can run several commands (**seen**). In the files checked, 123 of 192 such
-programs named no tool at all, for a reason not known. The finished items that follow say what ran, and
-carry ids of their own that do not match the call's (**seen**). So a call can get its name and summary
-only when it ends.
+programs never mention `tools` at all, for a reason not known; the public 0.179.0 source does not
+explain it. Where one holds a `cmd: '…'`, that command is shown while it runs; otherwise the call shows
+as `Shell` with no summary. The finished items that follow say what ran, and carry ids of their own
+that do not match the call's (**seen**). So some calls get their name and summary only when they end.
 
-### What does a spawned thread's file start with?
+### Does a thread's file hold only its own records?
 
-It can start with records copied from its parent. `session_meta.subagent_history_start_ordinal` says
-where the thread's own records begin, and the copied token total is inside the child's totals, so it is
-subtracted. (The format notes do not mark this as seen or as read from source.)
+No. It can start with records copied from its parent (**seen**).
+`session_meta.subagent_history_start_ordinal` says where the thread's own records begin, and the copied
+token total is inside the thread's figures, so it is subtracted. In the files checked, only guardian
+helper threads had copied history (6 of 11); none of the 7 spawned threads did.
 
 ### How does Codex decide that a hook is trusted?
 
