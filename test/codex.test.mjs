@@ -2,6 +2,8 @@
 // Everything in the fixtures that must never reach the log contains the word LEAK.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -297,16 +299,148 @@ test('codex: after a restart nothing is sent twice', async () => {
   assert.equal(t.events.at(-1).tokens.msgs, 3);
 });
 
-test('codex: a restart finds a known thread in an older folder, and leaves unknown ones alone', async () => {
+test('codex: beyond the sweep, a restart finds a known thread and leaves unknown ones alone', async () => {
   const t = setup();
-  t.put('root', undefined, 4);
-  t.put('aborted', undefined, 4);
+  t.put('root', undefined, 40);
+  t.put('aborted', undefined, 40);
   t.state.codex.set(ROOT, { ord: 0 });
   await t.source.scanNow();
   assert.ok(t.of(ROOT).length > 5);
   assert.equal(t.of(PLUGIN).length, 0);
   await t.source.scanNow(PLUGIN);
   assert.ok(t.of(PLUGIN).length > 3, 'asked for by name');
+});
+
+// ---- the sweep over older folders ----
+
+// Counts what the reader does to the file system while `run` is going: stats and bytes read, per file.
+async function watched(run, onStat = () => {}) {
+  const real = { stat: fsp.stat, open: fsp.open };
+  const stats = new Map();
+  const bytes = new Map();
+  const add = (map, key, n) => map.set(key, (map.get(key) ?? 0) + n);
+  fsp.stat = async file => { add(stats, file, 1); onStat(file); return real.stat(file); };
+  fsp.open = async (file, ...rest) => {
+    const handle = await real.open(file, ...rest);
+    const read = handle.read.bind(handle);
+    handle.read = async (...args) => { const result = await read(...args); add(bytes, file, result.bytesRead); return result; };
+    return handle;
+  };
+  syncBuiltinESMExports();
+  try { await run(); } finally { Object.assign(fsp, real); syncBuiltinESMExports(); }
+  return { stats, bytes };
+}
+const MINUTE = 60_000;
+const DAY = 24 * HOUR;
+// The same thread, with every record from ordinal `from` on moved to another time.
+const shifted = (name, by, from = 0) => lines(name).map(JSON.parse).map(row => (row.ordinal < from ? row
+  : { ...row, timestamp: new Date(Date.parse(row.timestamp) + by).toISOString() })).map(row => JSON.stringify(row) + '\n');
+const secondTurn = lines('root').findIndex(l => l.includes('"t2"'));
+
+test('codex: a thread begun days ago and active just now is found at first sight, with its real times', async () => {
+  const t = setup();
+  const rows = shifted('root', -3 * DAY);
+  const recent = shifted('root', 0).slice(secondTurn);
+  t.put('root', [...rows.slice(0, secondTurn), ...recent].join(''), 3);
+  await t.source.scanNow();
+  assert.deepEqual(names(t.events).slice(0, 3), ['SessionStart', 'TurnStart', 'UserPromptSubmit']);
+  assert.equal(t.of(ROOT, 'TurnStart').length, 2);
+  assert.equal(t.events[0].at, Date.parse('2026-12-17T10:00:00Z'));
+  assert.equal(t.of(ROOT, 'Stop').at(-1).at, Date.parse('2026-12-20T10:01:10Z'));
+});
+
+test('codex: an old quiet file is adopted when it grows, with its new records only', async () => {
+  const t = setup();
+  const rows = shifted('root', -3 * DAY);
+  const file = t.put('root', rows.slice(0, secondTurn).join(''), 3);
+  fs.utimesSync(file, new Date(NOON - 3 * DAY), new Date(NOON - 3 * DAY));
+  await t.source.scanNow();
+  assert.deepEqual([t.events.length, t.source.status().threads], [0, 0]);
+  fs.appendFileSync(file, shifted('root', 0).slice(secondTurn).join(''));
+  fs.utimesSync(file, new Date(NOON - 3 * DAY), new Date(NOON - 3 * DAY));
+  t.time += MINUTE - 1;
+  await t.source.scanNow();
+  assert.equal(t.events.length, 0, 'not yet time for a sweep');
+  t.time += 1;
+  await t.source.scanNow();
+  assert.equal(t.events[0].at, Date.parse('2026-12-17T10:00:00Z'), 'it began then');
+  assert.deepEqual(t.of(ROOT, 'UserPromptSubmit').map(e => e.prompt), ['Check the paint is dry']);
+  assert.deepEqual(t.of(ROOT, 'Tokens')[0].tokens, { in: 1500, out: 250, cw: 10, cr: 3500, msgs: 1 }, 'the whole thread');
+
+  // from now on it is followed like any other
+  fs.appendFileSync(file, shifted('root', 2 * HOUR)[secondTurn].replace(/"ordinal":\d+/, '"ordinal":900'));
+  t.time += 1000;
+  await t.source.scanNow();
+  await t.source.scanNow();
+  assert.equal(t.of(ROOT, 'TurnStart').length, 2);
+});
+
+test('codex: an old quiet file costs one look at its tail and then one stat a sweep', async () => {
+  const t = setup();
+  const filler = JSON.stringify({ timestamp: '2026-12-17T10:00:01Z', type: 'compacted', payload: { message: 'x'.repeat(1000) } }) + '\n';
+  const file = t.put('root', shifted('root', -3 * DAY).join('') + filler.repeat(1000), 3);
+  const first = await watched(() => t.source.scanNow());
+  assert.equal(first.bytes.get(file), 64 * 1024);
+  const between = await watched(async () => { for (let i = 0; i < 5; i++) { t.time += 5000; await t.source.scanNow(); } });
+  assert.deepEqual([between.stats.get(file), between.bytes.get(file)], [undefined, undefined]);
+  t.time += MINUTE;
+  const later = await watched(() => t.source.scanNow());
+  assert.deepEqual([later.stats.get(file), later.bytes.get(file)], [1, undefined]);
+  assert.equal(t.events.length, 0);
+});
+
+test('codex: old files that vanish, are locked, are empty or say nothing do no harm', async () => {
+  const t = setup();
+  const root = t.put('root', undefined, 3);
+  const plugin = t.put('aborted', undefined, 3);
+  t.put('guardian', '', 3);
+  t.put('child', 'no record\n', 3);
+  await watched(() => t.source.scanNow(), file => {
+    if (file === root) fs.rmSync(file, { force: true });
+    if (file === plugin) throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+  });
+  assert.equal(t.events.length, 0);
+  assert.equal(t.warnings.length, 1);
+  t.put('root', undefined, 3);
+  t.time += MINUTE;
+  await t.source.scanNow();
+  assert.ok(t.of(ROOT).length > 5, 'it came back');
+  assert.ok(t.of(PLUGIN).length > 3, 'it was let go');
+  assert.equal(t.of(CHILD).length + t.of(GUARD).length, 0);
+});
+
+test('codex: an adopted old thread is not sent again after a restart', async () => {
+  for (const grows of [false, true]) {
+    const t = setup();
+    const rows = [...shifted('root', -3 * DAY).slice(0, secondTurn), ...shifted('root', 0).slice(secondTurn)];
+    const file = t.put('root', rows.slice(0, grows ? secondTurn : undefined).join(''), 3);
+    await t.source.scanNow();
+    if (grows) fs.appendFileSync(file, rows.slice(secondTurn).join(''));
+    t.time += MINUTE;
+    await t.source.scanNow();
+    const { tokens } = t.of(ROOT, 'Tokens').at(-1);
+    assert.ok(t.events.length > 5);
+    t.state.nodes.set(`s:${ROOT}`, { name: 'x', tokens, helpers: null });
+    t.events.length = 0;
+    t.source = t.open();
+    await t.source.scanNow();
+    t.time += MINUTE;
+    await t.source.scanNow();
+    assert.deepEqual(t.events, [], `grows: ${grows}`);
+  }
+});
+
+test('codex: switching the source on again sweeps at once', async () => {
+  const t = setup({ env: { CCDASH_CODEX: undefined } });
+  t.source.start();
+  t.source.setEnabled(true);
+  await t.source.scanNow();
+  t.source.setEnabled(false);
+  t.put('root', undefined, 3);
+  t.source.setEnabled(true);
+  await t.source.scanNow();
+  t.source.stop();
+  assert.ok(t.of(ROOT).length > 5);
 });
 
 test('codex: a thread quiet for 12 hours is not imported, but is followed when it is taken up again', async () => {
