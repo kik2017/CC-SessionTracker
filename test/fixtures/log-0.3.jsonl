@@ -1,0 +1,45 @@
+{"v":1,"ts":1798200000000,"src":"server","ev":"ServerStart"}
+{"v":1,"ts":1798200005000,"src":"hook","ev":"SessionStart","sid":"7e57a000-0000-4000-8000-00000000000a","cwd":"/home/demo/allotment","start":{"source":"startup"}}
+{"v":1,"ts":1798200006000,"src":"hook","ev":"UserPromptSubmit","sid":"7e57a000-0000-4000-8000-00000000000a","cwd":"/home/demo/allotment","title":"Seed catalogue","prompt":"Tidy the seed catalogue"}
+{"v":1,"ts":1798200020900,"src":"hook","ev":"PreToolUse","sid":"7e57a000-0000-4000-8000-00000000000a","cwd":"/home/demo/allotment","tool":{"name":"Bash","id":"toolu_demo01","summary":"npm test"}}
+{"v":1,"ts":1798200021000,"src":"hook","ev":"PermissionRequest","sid":"7e57a000-0000-4000-8000-00000000000a","cwd":"/home/demo/allotment","tool":{"name":"Bash","summary":"npm test"}}
+{"v":1,"ts":1798200081000,"src":"hook","ev":"PostToolUse","sid":"7e57a000-0000-4000-8000-00000000000a","cwd":"/home/demo/allotment","tool":{"name":"Bash","id":"toolu_demo01","summary":"npm test"}}
+{"v":1,"ts":1798200100000,"src":"hook","ev":"PreToolUse","sid":"7e57a000-0000-4000-8000-00000000000a","cwd":"/home/demo/allotment","tool":{"name":"Agent","id":"toolu_agent01","summary":"Check the sowing dates"},"spawn":{"kind":"agent","phase":"pre","subagentType":"Explore","description":"Check the sowing dates"}}
+{"v":1,"ts":1798200100200,"src":"hook","ev":"SubagentStart","sid":"7e57a000-0000-4000-8000-00000000000a","aid":"a7e5700000000001","atype":"Explore","cwd":"/home/demo/allotment"}
+{"v":1,"ts":1798200100400,"src":"hook","ev":"PostToolUse","sid":"7e57a000-0000-4000-8000-00000000000a","cwd":"/home/demo/allotment","tool":{"name":"Agent","id":"toolu_agent01","summary":"Check the sowing dates"},"spawn":{"kind":"agent","phase":"post","subagentType":"Explore","description":"Check the sowing dates","agentId":"a7e5700000000001","status":"async_launched"}}
+{"v":1,"ts":1798200120900,"src":"hook","ev":"PreToolUse","sid":"7e57a000-0000-4000-8000-00000000000a","aid":"a7e5700000000001","atype":"Explore","cwd":"/home/demo/allotment","tool":{"name":"Edit","id":"toolu_edit01","summary":"/home/demo/allotment/calendar.md"}}
+{"v":1,"ts":1798200121000,"src":"hook","ev":"PermissionRequest","sid":"7e57a000-0000-4000-8000-00000000000a","aid":"a7e5700000000001","atype":"Explore","cwd":"/home/demo/allotment","tool":{"name":"Edit","summary":"/home/demo/allotment/calendar.md"}}
+{"v":1,"ts":1798200140000,"src":"hook","ev":"SessionStart","sid":"7e57a000-0000-4000-8000-00000000000b","cwd":"/home/demo/bakery","start":{"source":"startup"}}
+{"v":1,"ts":1798200141000,"src":"hook","ev":"UserPromptSubmit","sid":"7e57a000-0000-4000-8000-00000000000b","cwd":"/home/demo/bakery","title":"Bakery order form","prompt":"Draft the bakery order form"}
+{"v":1,"ts":1798200150900,"src":"hook","ev":"PreToolUse","sid":"7e57a000-0000-4000-8000-00000000000b","cwd":"/home/demo/bakery","tool":{"name":"Bash","id":"toolu_demo02","summary":"npm install date-fns"}}
+{"v":1,"ts":1798200151000,"src":"hook","ev":"PermissionRequest","sid":"7e57a000-0000-4000-8000-00000000000b","cwd":"/home/demo/bakery","tool":{"name":"Bash","summary":"npm install date-fns"}}
+{"v":1,"ts":1798200181000,"src":"hook","ev":"PostToolUse","sid":"7e57a000-0000-4000-8000-00000000000a","aid":"a7e5700000000001","atype":"Explore","cwd":"/home/demo/allotment","tool":{"name":"Edit","id":"toolu_edit01","summary":"/home/demo/allotment/calendar.md"}}
+{"v":1,"ts":1798200211000,"src":"hook","ev":"PostToolUse","sid":"7e57a000-0000-4000-8000-00000000000b","cwd":"/home/demo/bakery","tool":{"name":"Bash","id":"toolu_demo02","summary":"npm install date-fns"}}
+{"v":1,"ts":1798200212000,"src":"hook","ev":"SubagentStop","sid":"7e57a000-0000-4000-8000-00000000000a","aid":"a7e5700000000001","atype":"Explore","cwd":"/home/demo/allotment"}
+{"v":1,"ts":1798200215000,"src":"hook","ev":"Stop","sid":"7e57a000-0000-4000-8000-00000000000b","cwd":"/home/demo/bakery"}
+{"v":1,"ts":1798200220500,"src":"codex","app":"codex","ev":"SessionStart","sid":"019a7e57-0000-7000-8000-00000000000c","at":1798200220000,"ord":0,"cwd":"/home/demo/maps","surface":"cli"}
+{"v":1,"ts":1798200220700,"src":"codex","app":"codex","ev":"TurnStart","sid":"019a7e57-0000-7000-8000-00000000000c","at":1798200220200,"ord":1,"model":"gpt-5.4","effort":"medium"}
+{"v":1,"ts":1798200221500,"src":"codex","app":"codex","ev":"UserPromptSubmit","sid":"019a7e57-0000-7000-8000-00000000000c","at":1798200221000,"ord":2,"prompt":"Speed up the tile loader"}
+{"v":1,"ts":1798200230500,"src":"codex","app":"codex","ev":"PreToolUse","sid":"019a7e57-0000-7000-8000-00000000000c","at":1798200230000,"ord":3,"tool":{"name":"Shell","summary":"npm run bench","id":"call_demo01"}}
+{"v":1,"ts":1798200231000,"src":"hook","app":"codex","ev":"PermissionRequest","sid":"019a7e57-0000-7000-8000-00000000000c","cwd":"/home/demo/maps","tool":{"name":"Shell","summary":"npm run bench"}}
+{"v":1,"ts":1798200260500,"src":"codex","app":"codex","ev":"PostToolUse","sid":"019a7e57-0000-7000-8000-00000000000c","at":1798200260000,"ord":4,"tool":{"name":"Shell","summary":"npm run bench","id":"call_demo01","ms":4000}}
+{"v":1,"ts":1798200270500,"src":"codex","app":"codex","ev":"Stop","sid":"019a7e57-0000-7000-8000-00000000000c","at":1798200270000,"ord":5}
+{"v":1,"ts":1798200300000,"src":"hook","ev":"Stop","sid":"7e57a000-0000-4000-8000-00000000000a","cwd":"/home/demo/allotment"}
+{"v":1,"ts":1798200600000,"src":"server","ev":"ServerStart"}
+{"v":1,"ts":1798200620000,"src":"hook","ev":"UserPromptSubmit","sid":"7e57a000-0000-4000-8000-00000000000b","cwd":"/home/demo/bakery","prompt":"Add delivery days to the form"}
+{"v":1,"ts":1798200630900,"src":"hook","ev":"PreToolUse","sid":"7e57a000-0000-4000-8000-00000000000b","cwd":"/home/demo/bakery","tool":{"name":"Bash","id":"toolu_demo03","summary":"npm run build"}}
+{"v":1,"ts":1798200631000,"src":"hook","ev":"PermissionRequest","sid":"7e57a000-0000-4000-8000-00000000000b","cwd":"/home/demo/bakery","tool":{"name":"Bash","summary":"npm run build"}}
+{"v":1,"ts":1798200660000,"src":"hook","ev":"UserPromptSubmit","sid":"7e57a000-0000-4000-8000-00000000000a","cwd":"/home/demo/allotment","prompt":"Now group the seeds by month"}
+{"v":1,"ts":1798200900000,"src":"server","ev":"ServerStart","alive":1798200700000}
+{"v":1,"ts":1798200910000,"src":"hook","ev":"PostToolUse","sid":"7e57a000-0000-4000-8000-00000000000b","cwd":"/home/demo/bakery","tool":{"name":"Bash","id":"toolu_demo03","summary":"npm run build"}}
+{"v":1,"ts":1798200920900,"src":"hook","ev":"PreToolUse","sid":"7e57a000-0000-4000-8000-00000000000a","cwd":"/home/demo/allotment","tool":{"name":"Bash","id":"toolu_demo04","summary":"npm run migrate"}}
+{"v":1,"ts":1798200921000,"src":"hook","ev":"PermissionRequest","sid":"7e57a000-0000-4000-8000-00000000000a","cwd":"/home/demo/allotment","tool":{"name":"Bash","summary":"npm run migrate"}}
+{"v":1,"ts":1798202000000,"src":"server","ev":"Gap","from":1798200980000}
+{"v":1,"ts":1798202010000,"src":"hook","ev":"PostToolUse","sid":"7e57a000-0000-4000-8000-00000000000a","cwd":"/home/demo/allotment","tool":{"name":"Bash","id":"toolu_demo04","summary":"npm run migrate"}}
+{"v":1,"ts":1798202100000,"src":"hook","ev":"UserPromptSubmit","sid":"7e57a000-0000-4000-8000-00000000000b","cwd":"/home/demo/bakery","prompt":"Check the totals again"}
+{"v":1,"ts":1798202110000,"src":"hook","ev":"PreToolUse","sid":"7e57a000-0000-4000-8000-00000000000b","cwd":"/home/demo/bakery","tool":{"name":"Read","id":"toolu_read01","summary":"/home/demo/bakery/form.html"}}
+{"v":1,"ts":1798202111000,"src":"hook","ev":"PostToolUse","sid":"7e57a000-0000-4000-8000-00000000000b","cwd":"/home/demo/bakery","tool":{"name":"Read","id":"toolu_read01","summary":"/home/demo/bakery/form.html"}}
+{"v":1,"ts":1798202130000,"src":"hook","ev":"Interrupt","sid":"7e57a000-0000-4000-8000-00000000000b","cwd":"/home/demo/bakery","interrupt":{"source":"user","reason":"escape"}}
+{"v":1,"ts":1798202200900,"src":"hook","ev":"PreToolUse","sid":"7e57a000-0000-4000-8000-00000000000a","cwd":"/home/demo/allotment","tool":{"name":"Bash","id":"toolu_demo05","summary":"git push origin seed-months"}}
+{"v":1,"ts":1798202201000,"src":"hook","ev":"PermissionRequest","sid":"7e57a000-0000-4000-8000-00000000000a","cwd":"/home/demo/allotment","tool":{"name":"Bash","summary":"git push origin seed-months"}}
+{"v":1,"ts":1798202260000,"src":"transcript","ev":"Tokens","node":"s:7e57a000-0000-4000-8000-00000000000a","tokens":{"in":1200,"out":8400,"cw":21000,"cr":164000,"msgs":14}}
