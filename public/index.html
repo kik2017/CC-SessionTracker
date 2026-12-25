@@ -58,6 +58,8 @@ nav button[aria-selected="true"]:not(:disabled) { background: var(--text); color
 body.offline #conn { color: #1b1d21; background: var(--amber); font-weight: 700; padding: 3px 9px; border-radius: 5px; }
 #sampleBox { display: flex; align-items: center; gap: 8px; }
 #sampleBadge { display: flex; align-items: center; gap: 7px; padding: 2px 3px 2px 10px; border: 1px solid var(--ice); border-radius: 6px; color: var(--ice); font-weight: 600; }
+#tourInvite { background: var(--ice); border-color: var(--ice); color: #10131a; font-weight: 600; }
+#tourInvite:hover:not(:disabled) { background: var(--text); }
 #sampleBadge button { padding: 1px 8px; border-color: transparent; color: var(--text); font-weight: 400; }
 #counts { margin-left: auto; display: flex; gap: 14px; }
 .count { display: flex; align-items: center; gap: 5px; }
@@ -84,6 +86,17 @@ body.open main { margin-right: 380px; }
 #apps button[aria-pressed="true"] .mark { box-shadow: 0 0 0 1.5px var(--bg); }
 #noAlerts { border-color: transparent; background: none; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; padding: 3px 4px; margin: 0 6px 0 -10px; }
 .empty { padding: 24px 12px; color: var(--muted); }
+#empty { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#empty p { flex-basis: 100%; margin: 0 0 4px; }
+#empty.home { flex-direction: row; justify-content: center; padding-top: min(18vh, 150px); text-align: center; }
+#empty.home p { font-size: 17px; color: var(--text); margin-bottom: 10px; }
+#empty.home button { padding: 6px 14px; color: var(--text); }
+
+#help { position: relative; }
+#helpButton { width: 28px; height: 28px; padding: 0; border-radius: 50%; font-weight: 600; }
+#helpMenu { position: absolute; top: 34px; right: 0; min-width: 160px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 7px; box-shadow: 0 10px 28px #0009; }
+#helpMenu button { display: block; width: 100%; padding: 7px 10px; text-align: left; border-color: transparent; background: none; }
+#helpMenu button:hover, #helpMenu button:focus { background: var(--sel); }
 
 /* One grid template for the column headings and every row, so they line up. */
 .treebox { container-type: inline-size; }
@@ -258,6 +271,13 @@ dd.alert.failed { color: var(--red); }
       <span class="count" data-status="waiting" title="Waiting on you"><svg class="waiting" aria-hidden="true"><use href="#i-waiting"/></svg><b>0</b><span class="word">waiting</span></span>
       <span class="count" data-status="failed" title="Failed"><svg class="failed" aria-hidden="true"><use href="#i-failed"/></svg><b>0</b><span class="word">failed</span></span>
     </div>
+    <div id="help" hidden>
+      <button id="helpButton" type="button" aria-label="Help" title="Help" aria-haspopup="menu" aria-expanded="false" aria-controls="helpMenu">?</button>
+      <div id="helpMenu" role="menu" aria-label="Help" hidden>
+        <button id="menuSetup" type="button" role="menuitem" tabindex="-1">Setup</button>
+        <button id="menuTour" type="button" role="menuitem" tabindex="-1">Take the tour</button>
+      </div>
+    </div>
   </header>
   <div id="banner" role="alert" hidden></div>
   <div id="strip" hidden><span id="stripText"></span><button id="back" type="button">Return to live</button></div>
@@ -380,7 +400,7 @@ let setup = null;                // the last reply of /api/setup, null when ther
 let selected = null;             // node id shown in the drawer
 let lastNode = null, detail = null, detailError = '';
 let online = false, lastMessage = 0, lastAttempt = 0, stateNow = 0;
-let snapRun = null, snapAt = 0, runs = [], historyError = '';
+let snapRun = null, snapAt = 0, runs = [], runsAsked = false, historyError = '';
 
 /* ---------- formatting ---------- */
 
@@ -631,18 +651,13 @@ function renderApps() {
   setText($('#noAlerts'), apps.size > 1 ? 'no approval alerts' : 'Codex: no approval alerts');
 }
 for (const chip of document.querySelectorAll('#apps button')) {
-  chip.onclick = () => {
-    appFilter = chip.dataset.app;
-    renderTree(currentTree());
-    renderRuns();
-    renderChrome();
-  };
+  chip.onclick = () => { CCDash.page.filter = chip.dataset.app; };
 }
 $('#noAlerts').onclick = () => CCDash.openSetup?.('codex');
 
 async function loadSetup() {
   try { setup = await getJSON('/api/setup'); } catch { setup = null; }
-  renderApps();
+  renderChrome();
   return setup;
 }
 
@@ -667,11 +682,33 @@ function renderChrome() {
   if (lead) setText(lead, `⚠ ${view === 'live' ? '' : 'Live: '}${lead.dataset.text}`);
   renderWaiting();
 
-  let empty = '';
-  if (view === 'live' && !live.rows.size) empty = !stateNow ? 'Waiting for the server…' : live.nodes.length ? 'Everything is finished. Turn on “Show finished” to see it.' : 'No sessions yet.';
-  if (view === 'history') empty = historyError || (runs.length ? '' : 'No runs yet.');
-  setText($('#empty'), empty);
-  $('#empty').hidden = !empty;
+  if (view === 'live' && !live.rows.size) {
+    $('#treeBox').hidden = $('#expand').hidden = $('#collapse').hidden = true;
+    if (!stateNow) renderEmpty('Waiting for the server…');
+    else renderEmpty('Nothing running right now.', [
+      live.nodes.length && ['Show finished', () => $('#finished').click()],
+      ['View history', () => $('#tabHistory').click()],
+      // someone who left the first screen without connecting anything needs a way back to it
+      setup && !connected(setup) && CCDash.openSetup && ['Connect my tools', () => CCDash.openSetup('found')],
+      !CCDash.sample && ['Explore a sample run', enterSample],
+    ].filter(Boolean));
+  } else if (view === 'history' && historyError) renderEmpty(historyError);
+  else if (view === 'history' && !runs.length && runsAsked) renderEmpty('Your past sessions will appear here.', []);
+  else renderEmpty('');
+  $('#runs').hidden = !runs.length;
+}
+
+const connected = s => s.claude.hooks !== 'missing' || s.codex.reading;
+
+/* What stands where the list would be. With actions (even none) it is a resting state, set large. */
+function renderEmpty(text, actions) {
+  const box = $('#empty'), signature = JSON.stringify([text, actions?.map(([label]) => label)]);
+  box.hidden = !text;
+  if (box.dataset.signature === signature) return;   // keeps focus on the buttons between updates
+  box.dataset.signature = signature;
+  box.classList.toggle('home', !!actions);
+  box.replaceChildren(Object.assign(document.createElement('p'), { textContent: text }), ...(actions ?? []).map(([label, onclick]) =>
+    Object.assign(document.createElement('button'), { type: 'button', textContent: label, onclick })));
 }
 
 let liveStale = false;   // the state moved on while the Show tab was open
@@ -815,6 +852,7 @@ function renderDrawer() {
 async function loadRuns() {
   try {
     runs = await getJSON('/api/runs');
+    runsAsked = true;
     historyError = '';
   } catch {
     historyError = 'Runs could not be loaded.';
@@ -927,12 +965,12 @@ function notify(id) {
 /* ---------- data ---------- */
 
 async function getJSON(url) {
-  const sample = CCDash.sample;
-  const reply = await fetch(CCDash.api(url), { cache: 'no-store' });
+  const asked = CCDash.api(url);
+  const reply = await fetch(asked, { cache: 'no-store' });
   if (!reply.ok) throw new Error(reply.status);
   const body = await reply.json();
   // The page changed between real and sample data meanwhile: the two must never mix, so drop the answer.
-  if (sample !== CCDash.sample) return new Promise(() => {});
+  if (asked !== CCDash.api(url)) return new Promise(() => {});
   return body;
 }
 
@@ -944,9 +982,11 @@ CCDash.onSample(on => {
   $('#sampleBox').hidden = !on;
   // start from nothing, so that no real row is ever seen under the sample badge or the reverse
   stateNow = 0;
+  appFilter = 'all';
   live.collapsed = new Set(on ? [] : store('collapsed') || []);
   setNodes(live, []);
   runs = [];
+  runsAsked = false;
   if (view === 'snapshot') view = 'history';
   renderTree(live);
   renderRuns();
@@ -1036,6 +1076,37 @@ $('#copy').onclick = () => navigator.clipboard.writeText(detail?.transcript || '
   .then(() => 'Copied', () => 'Copy failed')
   .then(result => { setText($('#copy'), result); setTimeout(() => setText($('#copy'), 'Copy path'), 1500); });
 
+/* ---------- help menu ---------- */
+
+const helpItems = () => [...document.querySelectorAll('#helpMenu button:not([hidden])')];
+function toggleHelp(open, refocus) {
+  $('#helpMenu').hidden = !open;
+  $('#helpButton').setAttribute('aria-expanded', open);
+  if (open) helpItems()[0]?.focus();
+  else if (refocus) $('#helpButton').focus();
+}
+$('#helpButton').onclick = () => toggleHelp($('#helpMenu').hidden, true);
+$('#menuSetup').onclick = () => { toggleHelp(false, true); CCDash.openSetup('found'); };
+$('#menuTour').onclick = $('#tourInvite').onclick = () => { toggleHelp(false, true); CCDash.startTour(); };
+$('#help').addEventListener('keydown', e => {
+  if ($('#helpMenu').hidden) {
+    if (e.key === 'ArrowDown') { e.preventDefault(); toggleHelp(true); }
+    return;
+  }
+  const items = helpItems(), at = items.indexOf(document.activeElement);
+  const to = { ArrowDown: at + 1, ArrowUp: at - 1 + items.length, Home: 0, End: items.length - 1 }[e.key];
+  if (to !== undefined) { e.preventDefault(); items[to % items.length].focus(); }
+  if (e.key === 'Escape') { e.stopPropagation(); toggleHelp(false, true); }
+  if (e.key === 'Tab') toggleHelp(false);
+});
+addEventListener('pointerdown', e => { if (!$('#help').contains(e.target)) toggleHelp(false); });
+// the menu holds what onboarding.js and tour.js bring; both load after this script
+addEventListener('DOMContentLoaded', () => {
+  $('#menuSetup').hidden = !CCDash.openSetup;
+  $('#menuTour').hidden = $('#tourInvite').hidden = !CCDash.startTour;
+  $('#help').hidden = !CCDash.openSetup && !CCDash.startTour;
+});
+
 // the drawer starts below the header and banner, whose height varies
 new ResizeObserver(([entry]) => {
   document.documentElement.style.setProperty('--top', entry.target.offsetHeight + 'px');
@@ -1055,6 +1126,10 @@ setInterval(() => {
 CCDash.page = {
   goTo, select, closeDrawer, enterSample, loadSetup,
   get setup() { return setup; },
+  get nodes() { return live.nodes; },
+  surfaces: SURFACES,
+  get filter() { return appFilter; },
+  set filter(app) { appFilter = app; renderTree(currentTree()); renderRuns(); renderChrome(); },
   setView(next) { setView(next); if (next === 'history') loadRuns(); },
   get view() { return view; },
   get waiting() { return waitingIds; },   // ids, longest waiting first
@@ -1066,5 +1141,8 @@ renderNotifyButton();
 renderChrome();
 connect();
 </script>
+<!-- the first run and Setup, and the guided tour; a missing one leaves its menu entry out -->
+<script src="/onboarding.js"></script>
+<script src="/tour.js"></script>
 </body>
 </html>
