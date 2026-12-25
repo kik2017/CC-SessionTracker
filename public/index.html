@@ -423,6 +423,8 @@ function answerIn(tree, n) {
     at = up;
     if (up.kind === 'session') break;
   }
+  // the plugin runs Codex in the background: there is no window of its own to answer in
+  if (at.surface === 'plugin') return 'Started by Claude Code. Check the Claude session that started it.';
   const surface = surfaceOf(at);
   return `Answer it in ${appOf(n) === 'codex' ? 'Codex' : 'Claude Code'}${surface ? ` (${surface})` : ''}.`;
 }
