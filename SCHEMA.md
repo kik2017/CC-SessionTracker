@@ -973,9 +973,9 @@ One owner per file. Nobody edits a file they do not own; a needed change is repo
 |---|---|
 | lead | `SCHEMA.md`, `docs/codex-format.md`, `package.json`, merges |
 | codex-source | `lib/codex.mjs`, `test/codex.test.mjs`, `test/fixtures/codex/**` |
-| server-core | `lib/tree.mjs`, `lib/normalize.mjs`, `lib/sources.mjs`, `lib/paths.mjs`, `server.mjs`, `test/tree.test.mjs`, `test/platform.test.mjs`, `test/security.test.mjs`, new `test/multi.test.mjs` |
+| server-core | `sample/**`, `scripts/make-sample.mjs`, `lib/tree.mjs`, `lib/normalize.mjs`, `lib/sources.mjs`, `lib/paths.mjs`, `server.mjs`, `test/tree.test.mjs`, `test/platform.test.mjs`, `test/security.test.mjs`, new `test/multi.test.mjs` |
 | setup | `lib/setup.mjs`, `lib/config.mjs`, `lib/hooks.mjs`, `hooks.mjs`, `cli.mjs`, `hook-forward.mjs`, new `test/setup.test.mjs` |
-| page | `public/index.html`, new `public/onboarding.js`, `public/tour.js`, `public/sample.js` |
+| page | `public/index.html`, new `public/onboarding.js`, `public/tour.js` |
 | show | `public/show*.js` |
 | docs | `README.md`, `docs/development.md`, `FINDINGS.md`, images in `docs/` |
 
@@ -1169,6 +1169,138 @@ origin cannot read. `tool` and `action` are checked against the two fixed lists;
 ever comes from the request. The only files this API can write are the two settings files the
 installer already knows and `config.json`.
 
-### 7.7 The page (owner: page)
+### 7.7 The sample run (owner: server-core)
 
-Decided after the design review; recorded in section 8.
+A made-up run ships with the program so a new user can see every view before connecting anything.
+
+- `sample/events.jsonl`: a log in the format of section 1, written by `scripts/make-sample.mjs` (kept,
+  so it can be regenerated). All names are invented. It holds one run: a Claude Code root in the
+  terminal with subagents and a workflow, a Codex thread it called through the plugin (`surface:
+  "plugin"`) with one spawned Codex thread, one node `waiting` on a permission prompt, one `failed`
+  node, tool calls and token rises throughout, about four minutes long.
+- The server replays it into a second, separate state. It never touches the real log.
+- Every `GET /api/*` endpoint of section 3 answers from the sample when the query has `sample=1`
+  (`/api/stream?sample=1` too). Times are shifted so the sample's last event is about 20 s before the
+  request; the shifted state is rebuilt at most once a minute.
+
+### 7.8 Not in this round
+
+Codex cloud tasks, ChatGPT conversations, approving a request from the dashboard, and any change to
+the three Show styles' own drawing beyond node identity and status.
+
+---
+
+## 8. The page in 0.2: tool identity, first run, tour, a more useful Show
+
+Decided with the outside design review of 25 December 2026. Owners: `page` for `index.html`,
+`onboarding.js`, `tour.js`; `show` for `show*.js`. (`public/sample.js` in the table of 7 is not
+needed: the sample comes from the server, 7.7.)
+
+### Shared between the two owners
+
+`index.html` defines, before any other script runs:
+
+```js
+window.CCDash = {
+  sample: false,                 // true while the sample run is on screen
+  api(path),                     // the path with sample=1 added when sample is on, joined with ? or &
+  onSample(fn),                  // fn(sample) is called whenever sample mode changes
+  focusNode(id),                 // Live tab: open that node's row and detail
+};
+```
+
+Every request either owner makes for `/api/…` goes through `CCDash.api`. The Show host re-reads its
+run list when `onSample` fires. The server must serve `/onboarding.js` and `/tour.js` (server-core adds
+them to the static routes).
+
+### Tool identity
+
+- **Shape and colour together.** Claude Code: a copper circle. Codex: an ice rounded square. These
+  are the dashboard's own marks; neither tool's logo is used. Copper and ice come from
+  `show-theme.js`; no new colours.
+- **Live and History rows:** the mark sits right after the tree indentation, before the name. A
+  muted surface label follows the name: `Claude · Terminal`, `Claude · Desktop`, `Claude · VS Code`,
+  `Codex · Terminal`, `Codex · Desktop`, `Codex · VS Code`, `Codex · exec`, `Codex · from Claude`
+  (surface `plugin`). Unknown surface: the tool name alone. Tree lines stay neutral.
+- **Status keeps its own channel:** the status column and the row background belong to status and
+  nothing else. Each status has a glyph and a word, never colour alone: pause bars for waiting, a
+  cross for failed, a tick for done, a turning arc for working, a hollow circle for idle.
+- **Filter chips** `All`, `Claude`, `Codex`, shown only when both apps have nodes. Filtering to one
+  app keeps the ancestors of its nodes on screen, dimmed.
+- **Honest about Codex.** Codex shows `waiting` only when its approval alerts are connected. When
+  they are not, the Codex chip carries a muted `no approval alerts` note that opens Setup; nothing is
+  ever guessed from silence. A Codex tool call is labelled `Last tool`, not as running.
+- `quiet 9h` beside a working row becomes `no activity for 9h`. The waiting banner's button is
+  `Find session`, not `Show`.
+
+### First run (`onboarding.js`)
+
+One welcome surface with states, in front of the ordinary page. Shown when `/api/setup` says
+`firstRun`; always reachable from a help menu (`?`) in the header holding `Setup` and `Take the tour`.
+
+1. **Welcome**: heading `See your AI agents at work`; line `Follow sessions on this computer as they
+   happen. Your data stays here.`; two equal buttons: `Explore a sample run`, `Connect my tools`.
+2. **What we found**: one card per app, surfaces listed inside the card. Neither found: `We didn't
+   find Claude Code or Codex on this computer.` with `Explore a sample run`, `Check again`, and links
+   to each tool's install page. One found: its card, the other folded under `Other supported tools`.
+   Connecting both is never required.
+3. **Connect Claude Code**: `We'll add a small setting so Claude Code can tell this dashboard what's
+   happening. We'll save a backup first.` `See exactly what changes` opens the file path and the exact
+   text from `/api/setup/preview`. Buttons `Back up and connect`, `Cancel`. Setup also has `Disconnect`.
+4. **Connect Codex**: `Start tracking Codex`, with `We'll read Codex's own session files on this
+   computer. Nothing is changed.` Once on: `Activity tracking on`. Then, separately:
+   `Want approval alerts too?` / `Codex already shares activity through local files. Enable alerts to
+   see when it needs your permission.` Button `Enable approval alerts`, then the instruction
+   `Choose Trust in Codex` (terminal: `/hooks`; app: Settings > Hooks). A `What's tracked` disclosure
+   lists the limits: tool calls appear when they finish; cloud tasks are not visible.
+5. **Ready**: `Ready for your first session` / `Start a session or send a message in Claude Code.
+   We'll confirm when we hear from it.` State line `Settings saved · Waiting for first activity`, then
+   `First activity received ✓`. `Open dashboard` is available at once. No spinner without end, no
+   timeout error, no forced test. Approval alerts are confirmed separately from activity.
+
+Closing the welcome surface posts `onboarded: true`. Nothing is written to any file without a click
+on a button that says what it does.
+
+### Sample mode
+
+`Explore a sample run` sets `CCDash.sample`, opens the Show tab on the sample run, and shows a fixed
+badge `Sample data · Exit sample` on every tab until the user leaves it. It invites the tour; it does
+not start it.
+
+### Tour (`tour.js`)
+
+Five steps on the sample run, about 40 seconds, opt-in only. Progress shown; `Back`, `Next`, `Skip`
+and Escape always work; it never advances by itself and never opens over real work unasked.
+
+1. **Live tree**: `Each branch shows who started whom, even across different tools.`
+2. **Needs you**: `Yellow means someone is waiting for your input. Select the alert to find them.`
+   The user clicks the alert to go on.
+3. **Session details**: `Select any session to inspect its activity, model and token usage.`
+4. **History**: `Find previous runs and replay how they unfolded.`
+5. **Show**: `Watch a run come alive, change its style or record a clip.`
+
+### Empty states
+
+Live: `Nothing running right now.` with `View history` and `Explore a sample run`. History: `Your
+past sessions will appear here.`
+
+### Show (owner: show)
+
+Keep the spectacle: type, orbits, glow, panels and the three styles stay as they are.
+
+- **Identity in the core, status on the rim.** A node's core is a copper circle (Claude) or an ice
+  rounded square (Codex). Status is an outer ring with a small glyph at two o'clock: waiting pulses
+  slowly, failed keeps a cross. It must still read in greyscale.
+- **Attention strip:** sessions waiting on the user, each with its name and how long it has waited;
+  clicking one focuses it. Hidden when nobody waits. Live runs only, never during a replay.
+- **Pin a node:** clicking a node locks the view on it, lights its ancestry, and filters the event
+  panels to it. Click again or Escape to release.
+- **Since last activity** beside each node's runtime in the roster, so long silence shows.
+- **Per-app tokens** as a second line under the token counter, revealed by clicking it. Descendants
+  are never counted twice.
+- **Toolbar:** power budget and frame-rate read-outs move into a gear menu. Style, layout, run and
+  replay stay on the bar.
+- If time allows: marks on the replay timeline for failures, waits and agent launches, with jump keys.
+
+Not taken from the review: removing the Node Snapshots, Agent Space and Activity Terrain panels. The
+dense panels were asked for by the owner and are part of the look.

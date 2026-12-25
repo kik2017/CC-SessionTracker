@@ -26,11 +26,13 @@
     "lib/",
     "public/",
     "SCHEMA.md",
-    "FINDINGS.md"
+    "FINDINGS.md",
+    "sample/",
+    "docs/codex-format.md"
   ],
   "scripts": {
     "start": "node cli.mjs start",
-    "test": "node --test",
+    "test": "node --test \"test/*.test.mjs\"",
     "package": "node scripts/package.mjs"
   }
 }
