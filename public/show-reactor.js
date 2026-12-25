@@ -216,6 +216,30 @@ function layout(nodes) {
   }
 }
 
+// Where the stage's edge has folded nodes onto each other they are moved apart, up and down only, until their
+// rims are clear. Who goes up is settled by their places in the layout, so the slow rock never swaps a pair.
+function part(nodes, high, low) {
+  if (nodes.length > 80) return;   // a crowd overlaps whatever is done
+  for (let turn = 0; turn < 4; turn++) {
+    let moved = false;
+    for (let i = 0; i < nodes.length; i++) {
+      for (let j = i + 1; j < nodes.length; j++) {
+        const a = nodes[i].s, b = nodes[j].s, dx = b.x - a.x;
+        const need = ((nodes[i].rim || 0) + (nodes[j].rim || 0)) * 0.74;   // rim to rim, and a little air
+        if (Math.abs(dx) >= need) continue;
+        const [upper, lower] = a.rank <= b.rank ? [a, b] : [b, a];
+        const short = Math.sqrt(need * need - dx * dx) - (lower.y - upper.y);
+        // far enough apart the other way round is apart too
+        if (short < 0.1 || upper.y - lower.y >= need) continue;
+        upper.y = Math.max(high, upper.y - short / 2);
+        lower.y = Math.min(low, lower.y + short / 2);
+        moved = true;
+      }
+    }
+    if (!moved) return;
+  }
+}
+
 /* ---------- links ---------- */
 
 function curve(node) {
@@ -415,7 +439,8 @@ function create() {
     if (age < 0) return;
     const grow = reduced || age >= GROW ? 1 : Math.max(0, overshoot(age / GROW));
     const base = (node.depth === 1 ? 0.0135 : node.depth === 2 ? 0.0108 : 0.0093) * clamp(1.12 - scene.nodes.length / 130, 0.72, 1);
-    const r = base * H * s.k * grow;
+    const least = T.least(scene, node) * grow;
+    const r = Math.max(base * H * s.k * grow, least);
     const { x, y } = s;
     const light = s.light * (1 - 0.68 * (node.dim || 0));
     const changed = s.statusAt === undefined ? Infinity : time - s.statusAt;
@@ -443,12 +468,9 @@ function create() {
       size = r * 1.15;
       glow(ctx, hue, x, y, r * (flash ? 8.5 : 4.2), flash ? 1 : 0.45 * light);
     }
-    ctx.globalCompositeOperation = 'source-over';
-    T.node(ctx, { app: node.app, status }, x, y, size, { time, still: reduced, alpha: status === 'idle' ? 0.85 * light : light });
+    if (node.hot) glow(ctx, hue, x, y, r * 6.5, 0.75 * node.hot);
 
-    if (node.kind === 'workflow') ring(ctx, x, y, size * 2.45, T.ice, u, 0.45 * grow);
-
-    ctx.globalCompositeOperation = 'lighter';
+    // light goes behind the node, so its core keeps its colour
     const ignite = s.toolAt === undefined ? 1 : (time - s.toolAt) / 0.45;
     if (ignite < 1) glow(ctx, T.iceHot, x, y, r * 6.5, 1 - ignite);
     if (!reduced && s.spawnAt !== undefined && age < 0.75) {   // one shockwave
@@ -457,6 +479,9 @@ function create() {
       glow(ctx, T.iceHot, x, y, r * 5, 0.9 * (1 - clamp(age / 0.3)));
     }
     ctx.globalCompositeOperation = 'source-over';
+    size = Math.max(size, least);
+    node.rim = T.node(ctx, { app: node.app, status }, x, y, size, { time, still: reduced, alpha: status === 'idle' ? 0.85 * light : light });
+    if (node.kind === 'workflow') ring(ctx, x, y, size * 2.45, T.ice, u, 0.45 * grow);
   }
 
   // Jarvis only: more intersecting orbits with a bead on each, and two segmented shells
@@ -543,7 +568,7 @@ function create() {
       ring(ctx, cx, cy, r * 1.6, hue, 2.6 * u, 1, -0.35, 2.35);
       ring(ctx, cx, cy, r * 1.6, hue, 2.6 * u, 1, 2.95, 5.45);
     }
-    T.node(ctx, root, cx, cy + r * 1.6, r * 0.42, { time, still: reduced });
+    T.node(ctx, root, cx, cy + r * 1.6, Math.max(r * 0.42, T.least(scene, root)), { time, still: reduced });
   }
 
   // tool names that appear for a moment, and real names when the viewer asked for them
@@ -655,6 +680,7 @@ function create() {
         const s = node.s;
         if (!node.parent) { s.x = cx; s.y = cy; s.k = 1; s.a ??= -Math.PI / 2; continue; }
         const [x, y] = flat(room ? s.a - room * lean(node) : s.a, s.r);
+        s.rank = y;
         const z = s.z * 0.11;
         const rx = x * Math.cos(yaw) * sx + z * Math.sin(yaw);
         const depth = z * Math.cos(yaw) - x * Math.sin(yaw);
@@ -666,6 +692,7 @@ function create() {
         s.k = clamp(1 + depth * 1.3, 0.8, 1.2);
         s.light = clamp(0.9 + depth * 1.1, 0.74, 1);
       }
+      part(nodes.filter(n => n.parent && n.s.x !== undefined), cy - up, cy + down);
       for (const node of nodes) node.at = { x: node.s.x, y: node.s.y };   // for the host's callout
       for (const event of events) onEvent(event, time, reduced);
 
