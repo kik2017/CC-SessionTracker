@@ -8,10 +8,10 @@ import { readPort } from './lib/paths.mjs';
 
 const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
 
-const USAGE = `cc-dashboard ${version}: a live tree of your Claude Code sessions, on this computer only
+const USAGE = `cc-dashboard ${version}: a live tree of your Claude Code and Codex sessions, on this computer only
 
 usage: cc-dashboard [start] [--open] [--port N]
-       cc-dashboard hooks show | install | remove [--port N]
+       cc-dashboard hooks show | install | remove [--tool claude|codex] [--port N]
        cc-dashboard --help | --version
 
   start          run the dashboard until you press Ctrl+C (the default)
@@ -19,7 +19,9 @@ usage: cc-dashboard [start] [--open] [--port N]
   --port N       listen on another port (default 58431); give the hooks the same one
   hooks show     print what would be added to your Claude Code settings
   hooks install  back up the settings file, then add the hooks
-  hooks remove   back up the settings file, then take the dashboard's hooks out again`;
+  hooks remove   back up the settings file, then take the dashboard's hooks out again
+  --tool codex   do the same with Codex's hooks.json, for alerts when Codex needs your permission.
+                 Codex sessions themselves are read from its files; turn that on in the page's Setup`;
 
 function openBrowser(url) {
   const [command, args] = process.platform === 'win32' ? ['rundll32', ['url.dll,FileProtocolHandler', url]]
@@ -61,7 +63,7 @@ async function main(argv) {
   }
   const { ready } = await import('./server.mjs');
   const url = await ready;
-  if (!hooksInstalled()) console.log('The hooks are not installed, so no sessions will appear yet. Run: cc-dashboard hooks install (see README.md)');
+  if (!hooksInstalled()) console.log('Claude Code is not connected yet. Connect it in the page, or run: cc-dashboard hooks install (see README.md)');
   if (values.open) openBrowser(url);
 }
 
