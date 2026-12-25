@@ -96,7 +96,7 @@ only then.
 | Started by Claude Code's Codex plugin | `Claude Code` | seen |
 | Editor extension | `codex_vscode` | source |
 | Terminal | `codex-tui` or `codex_cli_rs` | source |
-| `codex exec` | `codex_exec` | source |
+| `codex exec` | `codex_exec` | seen |
 | A spawned thread | its parent's | seen |
 
 ## What the files do not say

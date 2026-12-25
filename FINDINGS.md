@@ -249,7 +249,16 @@ both write `vscode`.
 | A spawned thread | its parent's | seen |
 | Editor extension | `codex_vscode` | source |
 | Terminal | `codex-tui` or `codex_cli_rs` | source |
-| `codex exec` | `codex_exec` | source |
+| `codex exec` | `codex_exec` | seen |
+
+### Has Codex been followed for real?
+
+Partly (**seen**, 25 December 2026, on Windows). With reading turned on, the dashboard picked up a
+`codex exec` run within 5 seconds of its start and labelled it `exec`. It went from working to idle,
+its tokens rose, and each shell call was recorded with a one-line summary; the calls failed inside
+Codex and showed as failed. Two threads started by Claude Code's Codex plugin appeared, labelled
+`started from Claude`. Not seen: a desktop app thread followed while it runs, a terminal or editor
+session, approval alerts and hook trust.
 
 ### What signals that Codex is waiting for the user?
 
@@ -291,5 +300,12 @@ characters such as `%` or `$` would still break it, and the installer refuses on
 
 ### Not verified
 
-Codex's hooks running inside Codex and its trust step; session files from a terminal, an editor
-extension or `codex exec`; anything on macOS or Linux.
+Codex's hooks running inside Codex and its trust step; a desktop app thread followed while it runs;
+sessions from a terminal or an editor extension; anything on macOS or Linux.
+
+## 0.2: Claude Code outside the desktop app
+
+A `claude -p` run reached the dashboard through the user-level hooks and was labelled `SDK`: its entry
+point reports itself that way (**seen**). It failed at login, so only its start and failure were seen. An interactive
+terminal session has not been tried. A `claude` started from inside a desktop app session inherits the
+app's marker and is labelled `Desktop app`.
