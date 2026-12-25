@@ -499,6 +499,55 @@ test('a wait ends with its node, however that happens, and never before it began
   assert.ok(w.state.gone.get(`s:${thread}`).name, 'its name is kept for the receipt');
 });
 
+test('a wait closed by the tool\'s own report ends where the tool began, and the tree goes by the event', () => {
+  const w = world();
+  begin(w);
+  const input = { command: 'npm run build' };
+  const ask = at => w.hook(at, 'PermissionRequest', { tool_name: 'Bash', tool_input: input });
+  const report = (at, ev, more) => w.hook(at, ev, { ...tool('Bash', 'b', input), ...more });
+  const span = () => [w.state.waits.at(-1).from, w.state.waits.at(-1).to];
+  const node = () => w.node(`s:${SID}`);
+
+  // a prompt open for 20 s, then a command of ten minutes: the wait is the 20 s
+  ask(10);
+  w.tick(600);
+  assert.deepEqual([node().status, w.state.openWaits.size], ['waiting', 1], 'nothing has said it was answered');
+  report(630, 'PostToolUse', { duration_ms: 600_000 });
+  assert.deepEqual(span(), [ms(10), ms(30)]);
+  assert.deepEqual(w.state.waits.at(-1).end, { ev: 'PostToolUse', tool: 'Bash', text: 'Bash: npm run build' });
+  assert.deepEqual([node().status, node().lastEventAt], ['working', ms(630)]);
+
+  ask(700);
+  report(720, 'PostToolUseFailure', { duration_ms: 5_000, error: 'exit code 1' });
+  assert.deepEqual(span(), [ms(700), ms(715)]);
+
+  // a run longer than the whole stay: nothing was waited, and the wait is still there
+  ask(800);
+  report(810, 'PostToolUse', { duration_ms: 60_000 });
+  assert.deepEqual(span(), [ms(800), ms(800)]);
+  assert.equal(w.state.waits.length, 3);
+
+  // nothing to take off
+  for (const [at, more] of [[900, {}], [1000, { duration_ms: 0 }], [1100, { duration_ms: -5 }]]) {
+    ask(at);
+    report(at + 40, 'PostToolUse', more);
+    assert.deepEqual(span(), [ms(at), ms(at + 40)], JSON.stringify(more));
+  }
+  // only a PostToolUse or a PostToolUseFailure says how long the tool ran
+  ask(1200);
+  report(1240, 'PermissionDenied', { duration_ms: 30_000 });
+  assert.deepEqual(span(), [ms(1200), ms(1240)]);
+
+  // the same for a record read from a Codex file, by the record's own time
+  const thread = '019a0000-0000-7000-8000-000000000001';
+  w.push(normalize({ _app: 'codex', hook_event_name: 'PermissionRequest', session_id: thread, tool_name: 'Bash' }, ms(2000)));
+  w.push({
+    v: 1, ts: ms(2101), at: ms(2100), src: 'codex', app: 'codex', ev: 'PostToolUse', sid: thread,
+    tool: { name: 'Shell', id: 'c1', summary: 'make', ms: 50_000 },
+  });
+  assert.deepEqual(span(), [ms(2000), ms(2050)]);
+});
+
 test('replaying a log twice gives the same waits and downtimes', () => {
   const w = world();
   begin(w);
