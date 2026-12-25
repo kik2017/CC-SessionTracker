@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { normalize } from '../lib/normalize.mjs';
 import { CODEX_WAITS, counted, length, merge, periodStats, waitList } from '../lib/stats.mjs';
-import { apply, createState, runList } from '../lib/tree.mjs';
+import { apply, createState, nodeDetail, runList, runTree, snapshot } from '../lib/tree.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const read = (...parts) => fs.readFileSync(path.join(root, ...parts), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
@@ -69,7 +69,7 @@ test('two nodes waiting together are counted once, and an open wait counts up to
   assert.deepEqual(today, {
     from: DAY, to: w.at(260),
     wait: { ms: 150_000, count: 3, longestMs: 60_000, open: true, openSince: w.at(200) },
-    down: { ms: 0, count: 0 },
+    down: { ms: 0, count: 0, beforeMs: 0 },
   });
   const list = w.list(260);
   assert.deepEqual(waitsOf(list).map(i => [i.name, i.ms, i.counted, i.open, i.to]), [
@@ -138,8 +138,8 @@ test('a wait and a downtime are cut to the scope', () => {
   assert.deepEqual(waitsOf(list).map(i => [i.node, i.from, i.to, i.ms]), [['s:a', DAY, w.at(30), 30_000]]);
   assert.deepEqual(list.wait, { ms: 30_000, count: 1, longestMs: 30_000, open: false, openSince: null });
   w.server(200, 'ServerStart', { alive: w.at(40) });
-  assert.deepEqual(w.today(300).down, { ms: 160_000, count: 1 });
-  assert.deepEqual(w.today(300, { now: w.at(120) }).down, { ms: 80_000, count: 1 });
+  assert.deepEqual(w.today(300).down, { ms: 160_000, count: 1, beforeMs: 0 });
+  assert.deepEqual(w.today(300, { now: w.at(120) }).down, { ms: 80_000, count: 1, beforeMs: 0 });
 });
 
 test('downtime of all three kinds, and the time before the first record', () => {
@@ -156,11 +156,11 @@ test('downtime of all three kinds, and the time before the first record', () => 
     ['stopped', 4_000_000, 4_500_000, 500_000],
     ['asleep', 5_000_000, 6_000_000, 1_000_000],
   ]);
-  assert.deepEqual(list.down, { ms: 5_300_000, count: 4 });
+  assert.deepEqual(list.down, { ms: 5_300_000, count: 4, beforeMs: 3_600_000 });
   assert.deepEqual(w.today(6010).down, list.down);
   // the sample is a day of its own, from its first event
   const own = w.today(6010, { sample: true });
-  assert.deepEqual([own.from, own.down], [w.at(3600), { ms: 1_700_000, count: 3 }]);
+  assert.deepEqual([own.from, own.down], [w.at(3600), { ms: 1_700_000, count: 3, beforeMs: 0 }]);
 });
 
 test('a downtime that begins where the record does is one stretch with it', () => {
@@ -169,7 +169,37 @@ test('a downtime that begins where the record does is one stretch with it', () =
   w.server(200, 'ServerStart');
   const list = w.list(210);
   assert.deepEqual(downsOf(list).map(d => d.why), ['before', 'stopped']);
-  assert.deepEqual(list.down, { ms: 200_000, count: 1 });
+  assert.deepEqual(list.down, { ms: 200_000, count: 1, beforeMs: 100_000 });
+});
+
+test('beforeMs is the part of the day before the log had begun, apart from the downtime', () => {
+  const day = (w, s) => [w.today(s).down, w.list(s).down];
+  const both = down => [down, down];
+  // an empty log: the dashboard has recorded nothing of the day
+  assert.deepEqual(day(world(), 7200), both({ ms: 7_200_000, count: 1, beforeMs: 7_200_000 }));
+  // a log that began yesterday: nothing of today is from before it
+  const old = world();
+  old.server(-3600, 'ServerStart');
+  assert.deepEqual(day(old, 7200), both({ ms: 0, count: 0, beforeMs: 0 }));
+  old.server(100, 'ServerStart', { alive: old.at(40) });
+  assert.deepEqual(day(old, 7200), both({ ms: 60_000, count: 1, beforeMs: 0 }));
+  // one that began an hour ago, and was stopped for a minute since
+  const fresh = world();
+  fresh.server(3600, 'ServerStart');
+  assert.deepEqual(day(fresh, 7200), both({ ms: 3_600_000, count: 1, beforeMs: 3_600_000 }));
+  fresh.server(4000, 'ServerStart', { alive: fresh.at(3940) });
+  assert.deepEqual(day(fresh, 7200), both({ ms: 3_660_000, count: 2, beforeMs: 3_600_000 }));
+});
+
+test('the sample never marks a wait as cut', () => {
+  const state = createState();
+  for (const e of sample) {
+    apply(state, e);
+    assert.ok(!snapshot(state, e.ts).nodes.some(n => 'waitCut' in n));
+  }
+  const [run] = runList(state);
+  const nodes = [...runTree(state, run.id).nodes, ...[...state.nodes.keys()].map(id => nodeDetail(state, id).node)];
+  assert.ok(nodes.some(n => n.status === 'waiting') && !nodes.some(n => 'waitCut' in n));
 });
 
 test('a wait cut by a downtime is not counted again, and the next question is a new wait', () => {
@@ -217,7 +247,7 @@ test('the three scopes, over the made-up 0.3 log', () => {
   const s = ms => (ms - T0) / 1000;
   const today = waitList(state, { now, sample: true });
   assert.deepEqual(today.wait, { ms: 367_000, count: 8, longestMs: 69_000, open: true, openSince: T0 + 2_801_000 });
-  assert.deepEqual(today.down, { ms: 1_520_000, count: 3 });
+  assert.deepEqual(today.down, { ms: 1_520_000, count: 3, beforeMs: 0 });
   assert.deepEqual(periodStats(state, { now, sample: true }).today, { from: T0, to: now, wait: today.wait, down: today.down });
   assert.deepEqual(today.items.map(i => [i.type, i.name ?? i.why, s(i.from), i.to === null ? null : s(i.to), i.counted, i.cut]), [
     ['wait', 'Seed catalogue', 21, 81, 60_000, false],
@@ -306,7 +336,7 @@ test('the sample: 122 s of waiting in 3 waits at its last event, 142 s twenty se
     today: {
       from: first, to: last,
       wait: { ms: 122_000, count: 3, longestMs: 90_000, open: true, openSince: first + 149_000 },
-      down: { ms: 0, count: 0 },
+      down: { ms: 0, count: 0, beforeMs: 0 },
     },
   });
   const now = last + 20_000; // where the server puts it
