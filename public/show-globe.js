@@ -1,8 +1,10 @@
-// Show style "Matrix globe": the tree on spherical shells around a glowing core, inside a slowly
-// turning wireframe globe, over falling code rain. The contract is SCHEMA.md sections 4 and 6.
-// Globe, grid and core are always ice. A link carries its agent's colour, faintly; the node's end shows
-// its tool in the core and its state on the rim. With a node pinned, the globe turns it to the front and
-// holds it there, its line back to the core is lit and the rest stands back.
+// Show style "Matrix globe": the tree on spherical shells around a glowing core, inside a wireframe
+// globe, over code rain. The contract is SCHEMA.md sections 4, 6, 9.7 and 9.12.
+// Globe, grid and core are ice, and turn to the waiting colour while somebody is waited for. The globe
+// turns and the rain falls only while something works; at idle a live view keeps one slow heartbeat, a
+// resting animation. A link carries its agent's colour, faintly; the node's end shows its tool in the core
+// and its state on the rim. With a node pinned, the globe turns it to the front and holds it there, its
+// line back to the core is lit and the rest stands back.
 (() => {
   const T = window.ShowTheme;
   const TAU = Math.PI * 2;
@@ -17,6 +19,15 @@
   const GLYPHS = [...'01[]{}<>/\\|+-=×÷≠≈∑∫',
     ...Array.from({ length: 56 }, (_, i) => String.fromCharCode(0xFF66 + i))];  // half-width katakana
   const MONO = 'Consolas, "Cascadia Mono", ui-monospace, monospace';
+  // How much of its working pace each ambient motion keeps while nothing is working, in a live view:
+  // 0 holds it still.
+  const IDLE_TURN = 0;       // the globe turning, with every node and link on it
+  const IDLE_BREATH = 0;     // the glow of the core and of working nodes swelling
+  const IDLE_RAIN = 0;       // the code rain
+  const RAIN_MOVES = true;   // false: the rain never moves, working or not
+  const HEART_PERIOD = 4;    // the resting glow at idle: seconds a beat
+  const HEART_DEPTH = 0.15;  // and how far it rises and falls; 0 is a steady glow
+  const PACE = { turn: IDLE_TURN, breath: IDLE_BREATH, rain: IDLE_RAIN };
 
   const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
   const ease = t => 1 - (1 - clamp(t)) ** 3;
@@ -30,6 +41,42 @@
   }
   // How lit something is by its depth: the far side is clearly dimmer, never lost.
   const visibility = z => 0.46 + 0.54 * clamp(z * 0.5 + 0.5) ** 1.8;
+
+  const approach = (from, to, step) => (from === undefined ? to : from + clamp(to - from, -step, step));
+  const mix = (a, b, t) => '#' + [1, 3, 5].map(i => Math.round(parseInt(a.slice(i, i + 2), 16) * (1 - t) +
+    parseInt(b.slice(i, i + 2), 16) * t).toString(16).padStart(2, '0')).join('');
+  // what each ice becomes while somebody is waited for, and the colour part of the way there
+  const WARM = { [T.ice]: T.status.waiting, [T.iceHot]: mix(T.status.waiting, T.iceHot, 0.5), [T.iceDeep]: mix(T.status.waiting, T.bg, 0.45) };
+  const tint = (ice, warm) => (warm ? mix(ice, WARM[ice], warm) : ice);
+
+  // What the scene says is going on (SCHEMA.md 9.7 and 9.12), eased so that nothing snaps.
+  // Every ambient motion reads one of `clocks`, which run while something works and hold their places
+  // otherwise. `warm` is how far the centrepiece has turned to the waiting colour; `glow` is what its glow
+  // is multiplied by: the slow pulse of a wait with nothing working, or the heartbeat of a live view at idle.
+  function mood() {
+    let state = null, busy = false, go = 0, warm = 0, beat = 0, heart = 0;
+    const clocks = { turn: 0, breath: 0, rain: 0 };
+    return scene => {
+      const { totals, time, dt, reducedMotion: still, finale } = scene;
+      const told = scene.state ?? (totals.waiting ? 'waiting' : totals.working ? 'working' : 'idle');
+      const first = state === null;
+      if (told !== 'offline' || first) {   // offline changes nothing: what was there is held
+        state = told !== 'offline' ? told : totals.waiting ? 'waiting' : 'idle';
+        busy = state === 'working' || (state === 'waiting' && totals.working > 0);
+      }
+      const stalled = state === 'waiting' && !busy;
+      const step = first ? 1 : dt / 0.5;
+      go = approach(go, busy && !finale && !still ? 1 : 0, step);
+      warm = approach(warm, state === 'waiting' ? 1 : 0, step);
+      beat = approach(beat, stalled && !finale && !still ? 1 : 0, step);
+      heart = approach(heart, state === 'idle' && scene.mode !== 'replay' && !still ? 1 : 0, step);
+      for (const name in PACE) clocks[name] += dt * (go + heart * PACE[name]);
+      const glow = 1 + 0.28 * beat * Math.sin(time * TAU / 2.8) + HEART_DEPTH * heart * Math.sin(time * TAU / HEART_PERIOD);
+      return { state, stalled, clocks, glow, warm: Math.round(warm * 12) / 12, atRest: state === 'idle' || !!finale };
+    };
+  }
+  // light travels to or from a node only if something there can be going on
+  const travels = (node, scene, m) => !scene.reducedMotion && !m.stalled && node.status !== 'waiting';
 
   const RGB = {};
   function rgba(hex, a) {
@@ -72,19 +119,21 @@
   }
 
   // ---- code rain ----------------------------------------------------------------------------------
-  // A grid of columns redrawn into its own canvas about 18 times a second. It is hushed behind the
-  // globe and behind the host's headline and footer cell by cell, so nothing is painted over the host's
-  // background.
+  // A grid of columns redrawn into its own canvas, at most 18 times a second while it falls. It is one
+  // fixed set of symbols and streams, made up here: where each stream is depends on the rain's clock alone,
+  // so it stands still when that does. It is hushed behind the globe and behind the host's headline and
+  // footer cell by cell, so nothing is painted over the host's background.
   function makeRain() {
     const layer = offscreen(1, 1), g = layer.getContext('2d');
-    let key = '', atlas, px, cw, ch, rows, cols, due = 0;
+    let key = '', atlas, px, cw, ch, rows, cols, painted = 0;
 
-    const pick = () => Math.random() * GLYPHS.length | 0;
-    function restart(col, anywhere) {
-      col.len = 10 + Math.random() * 22 | 0;
-      col.speed = 5 + Math.random() * 11;
-      col.dim = 0.45 + Math.random() ** 2 * 0.55;     // some columns far, a few near
-      col.head = anywhere ? Math.random() * (rows + col.len) : -Math.random() * rows * 0.35;
+    function random(seed) {
+      return () => {
+        seed = (seed + 0x6D2B79F5) | 0;
+        let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
     }
     function build(w, h, size, dpr, streams, hush) {
       cw = size;
@@ -106,16 +155,22 @@
       const across = Math.ceil(w / cw);
       const shade = Array.from({ length: across }, (_, x) =>
         Float32Array.from({ length: rows }, (_, row) => hush((x + 0.5) * cw, (row + 0.5) * ch)));
+      const next = random(97);
       cols = Array.from({ length: across * streams }, (_, i) => {       // streams to a column
-        const col = { x: i % across, shade: shade[i % across], glyphs: Array.from({ length: rows }, pick) };
-        restart(col, true);
-        return col;
+        const len = 10 + next() * 22 | 0;
+        return {
+          x: i % across, shade: shade[i % across], len,
+          speed: 5 + next() * 11,
+          dim: 0.45 + next() ** 2 * 0.55,                               // some columns far, a few near
+          start: next() * (rows + len),
+          glyphs: Array.from({ length: rows }, () => next() * GLYPHS.length | 0),
+        };
       });
     }
-    function paint(w, h) {
+    function paint(w, h, clock) {
       g.clearRect(0, 0, w, h);
       for (const col of cols) {
-        const head = Math.floor(col.head);
+        const head = Math.floor((col.start + col.speed * clock) % (rows + col.len));
         for (let k = 0; k < col.len; k++) {
           const row = head - k;
           if (row < 0 || row >= rows) continue;
@@ -125,23 +180,15 @@
         }
       }
     }
-    return (ctx, w, h, size, dt, still, streams, place, hush) => {
+    return (ctx, w, h, size, clock, streams, place, hush) => {
       const dpr = ctx.getTransform().a || 1;
       const next = `${w}|${h}|${size}|${dpr}|${streams}|${place}`;
+      const at = Math.floor(clock * 18) / 18;
       if (next !== key) {
         key = next;
         build(w, h, size, dpr, streams, hush);
-        paint(w, h);
-      } else if (!still && (due += dt) >= 1 / 18) {
-        const step = Math.min(due, 0.2);
-        due = 0;
-        for (const col of cols) {
-          col.head += col.speed * step;
-          if (Math.random() < 0.3) col.glyphs[Math.random() * rows | 0] = pick();
-          if (col.head - col.len > rows) restart(col, false);
-        }
-        paint(w, h);
-      }
+        paint(w, h, painted = at);
+      } else if (at !== painted) paint(w, h, painted = at);
       ctx.globalAlpha = RAIN;
       ctx.drawImage(layer, 0, 0, layer.width / dpr, layer.height / dpr);
       ctx.globalAlpha = 1;
@@ -242,11 +289,11 @@
   const WIRE_HUE = [T.iceDeep, T.iceDeep, T.iceDeep, T.iceDeep, T.ice, T.ice, T.ice, T.ice];
   const WIRE_ALPHA = [0.18, 0.24, 0.32, 0.42, 0.26, 0.33, 0.42, 0.52];
   // Each segment is stroked on its own: one path of a thousand loose segments costs far more to draw.
-  function drawWire(ctx, from, to, width) {
+  function drawWire(ctx, from, to, width, warm) {
     ctx.lineWidth = width;
     ctx.lineCap = 'butt';
     for (let i = from; i < to; i++) {
-      ctx.strokeStyle = WIRE_HUE[i];
+      ctx.strokeStyle = tint(WIRE_HUE[i], warm);
       ctx.globalAlpha = WIRE_ALPHA[i];
       for (let k = 0; k < used[i]; k++) {
         const n = bands[i][k];
@@ -309,9 +356,12 @@
 
   function create() {
     const rain = makeRain();
-    let halo = null, haloKey = '';
-    let spin, drops, coreBump, pulseAt, settledFor;
+    const halos = [];
+    let spin, drops, coreBump, pulseAt, settledFor, read, turned, coreLit, coreSwell;
     function reset() {
+      read = mood();
+      turned = 0;
+      coreLit = coreSwell = undefined;
       spin = 0.25;
       drops = [];
       coreBump = 0;
@@ -331,7 +381,7 @@
           if (node.depth) taken[node.depth].push(dir);
           node.s.globe = {
             dir, shape: '', at: null, path: null,
-            phase: Math.random() * TAU, spawnAt: -99, statusAt: -99, toolAt: -99, tool: '', label: 0, side: 0,
+            phase: (node.index * GOLD + node.depth) % TAU, spawnAt: -99, statusAt: -99, toolAt: -99, tool: '', label: 0, side: 0,
           };
         }
         // Directions never change; only a resized or switched frame reshapes the shells.
@@ -344,7 +394,7 @@
       }
     }
 
-    function readEvents(scene) {
+    function readEvents(scene, m) {
       for (const e of scene.events) {
         const node = e.node, s = node.s.globe;
         if (!s) continue;
@@ -360,10 +410,12 @@
         } else if (e.type === 'tokens' && e.amount > 0) {
           const chain = [];
           for (let n = node; n?.parent; n = n.parent) chain.push(n);
-          if (scene.reducedMotion || !chain.length) { coreBump = Math.min(1, coreBump + 0.4); continue; }
+          if (!chain.length) { coreBump = Math.min(1, coreBump + 0.4); continue; }
+          if (!travels(node, scene, m)) { s.fedAt = at; continue; }   // a brief glow where it stands instead
           const count = clamp(Math.round(e.amount / 1500), 1, 12);
           for (let i = 0; i < count && drops.length < MAX_DROPS; i++) {
-            drops.push({ chain, start: at + i * 0.09, speed: 1.3 + Math.random() * 0.4 });
+            const speed = 1.3 + (i % 5) * 0.1;
+            drops.push({ chain, speed, gone: -i * 0.09 * speed });    // links travelled; negative: not yet off
           }
         }
       }
@@ -383,15 +435,16 @@
       else if (pulseAt === null) pulseAt = scene.time;
     }
 
-    function drawLink(ctx, node, scene, project, u) {
+    function drawLink(ctx, node, scene, project, u, m) {
       const s = node.s.globe;
-      const age = scene.time - s.spawnAt;
-      const grown = scene.reducedMotion ? 1 : ease(age / IMPULSE);
+      const age = scene.time - s.spawnAt, travel = travels(node, scene, m);
+      const grown = travel ? ease(age / IMPULSE) : 1;
       if (grown <= 0) return;
       const pts = s.path.map(project);
       const status = node.status, alert = status === 'waiting' || status === 'failed';
       const lit = node.lit || 0, plain = { working: 0.85, waiting: 0.76, failed: 0.66, done: 0.64, idle: 0.5 }[status] ?? 0.5;
-      const strength = (plain + (1 - plain) * lit) * (1 - 0.7 * (node.dim || 0));
+      s.str = approach(s.str, plain, scene.dt * 0.8);
+      const strength = (s.str + (1 - s.str) * lit) * (1 - 0.7 * (node.dim || 0));
       const a = pts[0], b = pts[16];
       const va = visibility(a.z), vb = visibility(b.z);
       const vis = (va + vb) / 2;
@@ -423,15 +476,15 @@
       ctx.globalAlpha = strength * shown;
       ctx.stroke();
       ctx.globalAlpha = 1;
-      if (!scene.reducedMotion && age >= 0 && age < IMPULSE) {
+      if (travel && age >= 0 && age < IMPULSE) {
         glow(ctx, T.ice, head.x, head.y, 22 * u, 0.9);
         circle(ctx, head.x, head.y, 2.8 * u, T.iceHot);
       }
     }
 
-    function drawNode(ctx, node, p, scene, u, pulse) {
-      const s = node.s.globe, still = scene.reducedMotion;
-      const born = scene.time - s.spawnAt - (still ? 0 : IMPULSE);
+    function drawNode(ctx, node, p, scene, u, pulse, m) {
+      const s = node.s.globe, still = scene.reducedMotion, travel = travels(node, scene, m);
+      const born = scene.time - s.spawnAt - (travel ? IMPULSE : 0);
       if (born < 0) return;
       const status = node.status, alert = status === 'waiting' || status === 'failed';
       const hue = T.status[status] || T.status.idle;
@@ -444,14 +497,19 @@
 
       if (born < 0.7) {
         glow(ctx, T.ice, p.x, p.y, r * 7, (1 - born / 0.7) * vis);
-        if (!still) circle(ctx, p.x, p.y, r + ease(born / 0.7) * r * 5, null,
+        if (travel) circle(ctx, p.x, p.y, r + ease(born / 0.7) * r * 5, null,
           rgba(T.ice, (1 - born / 0.7) * vis), 1.6 * u);
       }
       if (pulse > 0) glow(ctx, hue, p.x, p.y, r * 6, pulse * Math.max(vis, 0.5));
 
       let size = r;
+      const fed = scene.time - s.fedAt;
+      if (fed >= 0 && fed < 0.5) glow(ctx, T.copper, p.x, p.y, r * 6, 0.45 * vis);
+      // a node that has just stopped working lets its glow go rather than dropping it
+      s.work = approach(s.work, status === 'working' ? 1 : 0, scene.dt * 2);
+      if (status === 'idle' && s.work > 0) glow(ctx, T.status.working, p.x, p.y, r * 4.9, 0.6 * s.work * vis);
       if (status === 'working') {
-        const breath = still ? 0.5 : 0.5 + 0.5 * Math.sin(scene.time * TAU / 2.6 + s.phase);
+        const breath = still ? 0.5 : 0.5 + 0.5 * Math.sin(m.clocks.breath * TAU / 2.6 + s.phase);
         glow(ctx, hue, p.x, p.y, r * (4.2 + 1.4 * breath), (0.45 + 0.3 * breath) * vis);
       } else if (status === 'done') {
         const t = still ? 1 : ease(changed / 0.6);       // the halo draws in to a solid bead
@@ -471,31 +529,33 @@
       if (node.hot) glow(ctx, hue, p.x, p.y, r * 6.5, 0.75 * node.hot);
       // a tool call lights the space behind the node, so its core keeps its colour
       if (tool >= 0 && tool < 0.45 && !alert) glow(ctx, T.iceHot, p.x, p.y, r * 6.5, (1 - tool / 0.45) * vis);
-      node.rim = T.node(ctx, node, p.x, p.y, Math.max(size, least), { time: scene.time, still, alpha: node.dim ? vis : 0.35 + 0.65 * vis });
+      node.rim = T.node(ctx, node, p.x, p.y, Math.max(size, least), { time: scene.time, still: still || m.atRest, alpha: node.dim ? vis : 0.35 + 0.65 * vis });
     }
 
-    // The core is ice whatever the root is doing; the status only sets how brightly it burns.
-    function drawCore(ctx, scene, x, y, u, pulse) {
-      const root = scene.root, still = scene.reducedMotion, status = root.status;
-      const breath = still || status !== 'working' ? 0.5 : 0.5 + 0.5 * Math.sin(scene.time * TAU / 3.4);
-      const lit = { working: 1, waiting: 0.9, done: 0.85, failed: 0.8, idle: 0.72 }[status] ?? 0.75;
-      const r = 13 * u;
-      glow(ctx, T.ice, x, y, r * (6 + 1.2 * breath + coreBump + 2 * pulse), (0.55 + 0.2 * breath) * lit);
-      glow(ctx, T.iceHot, x, y, r * (2.6 + coreBump), (0.7 + 0.3 * coreBump) * lit);
-      circle(ctx, x, y, r * 1.55, null, rgba(T.ice, 0.5 * lit), 1.2 * u);
+    // The core is ice, or the waiting colour for anyone waited for; the root's status sets how brightly it burns.
+    function drawCore(ctx, scene, x, y, u, pulse, m) {
+      const root = scene.root, still = scene.reducedMotion, status = root.status, { warm } = m;
+      // it breathes with a working root; at idle the breath is held where it was, unless IDLE_BREATH moves it
+      coreSwell = approach(coreSwell, !still && (status === 'working' || m.state === 'idle') ? 1 : 0, scene.dt * 2);
+      const breath = 0.5 + 0.5 * coreSwell * Math.sin(m.clocks.breath * TAU / 3.4);
+      const lit = coreLit = approach(coreLit, { working: 1, waiting: 0.9, done: 0.85, failed: 0.8, idle: 0.72 }[status] ?? 0.75, scene.dt * 0.6);
+      const r = 13 * u, ice = tint(T.ice, warm), hot = tint(T.iceHot, warm);
+      glow(ctx, ice, x, y, r * (6 + 1.2 * breath + coreBump + 2 * pulse), (0.55 + 0.2 * breath) * lit * m.glow);
+      glow(ctx, hot, x, y, r * (2.6 + coreBump), (0.7 + 0.3 * coreBump) * lit * m.glow);
+      circle(ctx, x, y, r * 1.55, null, rgba(ice, 0.5 * lit), 1.2 * u);
       ctx.globalAlpha = lit;
-      circle(ctx, x, y, r, T.iceHot);
+      circle(ctx, x, y, r, hot);
       ctx.globalAlpha = 1;
       const tool = scene.time - root.s.globe.toolAt;
-      if (tool >= 0 && tool < 0.45) glow(ctx, T.iceHot, x, y, r * 5, 1 - tool / 0.45);
+      if (tool >= 0 && tool < 0.45) glow(ctx, hot, x, y, r * 5, 1 - tool / 0.45);
     }
 
     // The root's own state: a node's end on the core's inner ring, above everything else.
-    function drawRootEnd(ctx, scene, root, x, y, u) {
+    function drawRootEnd(ctx, scene, root, x, y, u, m) {
       const status = root.status, r = 13 * u;
       if (status === 'waiting' || status === 'failed') {
         ctx.strokeStyle = T.status[status];
-        ctx.globalAlpha = status === 'waiting' && !scene.reducedMotion ? 0.7 + 0.3 * Math.sin(scene.time * TAU / 2.8) : 1;
+        ctx.globalAlpha = status === 'waiting' && !scene.reducedMotion && !m.atRest ? 0.7 + 0.3 * Math.sin(scene.time * TAU / 2.8) : 1;
         ctx.lineWidth = 2.6 * u;
         ctx.lineCap = 'round';
         const parts = status === 'failed' ? 3 : 1;
@@ -507,12 +567,16 @@
         }
       }
       ctx.globalAlpha = 1;
-      T.node(ctx, root, x, y + r * 1.55, Math.max(r * 0.55, T.least(scene, root)), { time: scene.time, still: scene.reducedMotion });
+      T.node(ctx, root, x, y + r * 1.55, Math.max(r * 0.55, T.least(scene, root)), { time: scene.time, still: scene.reducedMotion || m.atRest });
     }
 
-    function drawDrops(ctx, scene, project, u) {
+    function drawDrops(ctx, scene, project, u, m) {
+      // a wait with nothing working stops them where they are and takes them away; at idle they hurry home
+      const rush = m.state === 'idle' ? 2.5 : 1, left = m.stalled ? 1 - m.warm : 1;
+      if (!left) drops = [];
       drops = drops.filter(d => {
-        const gone = (scene.time - d.start) * d.speed;
+        if (!m.stalled) d.gone += scene.dt * d.speed * rush;
+        const gone = d.gone;
         if (gone < 0) return true;
         const hop = Math.floor(gone);
         if (hop >= d.chain.length) { coreBump = Math.min(1, coreBump + 0.12); return false; }
@@ -520,15 +584,15 @@
         const at = (1 - (gone - hop)) * 16, i = Math.min(15, Math.floor(at)), f = at - i;
         const p = project(path[i].map((c, k) => c + (path[i + 1][k] - c) * f));
         const vis = visibility(p.z);
-        glow(ctx, T.copper, p.x, p.y, 10 * u * p.s, 0.9 * vis);         // tokens, so copper
-        circle(ctx, p.x, p.y, 1.5 * u * p.s, rgba(T.iceHot, vis));
+        glow(ctx, T.copper, p.x, p.y, 10 * u * p.s, 0.9 * vis * left);  // tokens, so copper
+        circle(ctx, p.x, p.y, 1.5 * u * p.s, rgba(T.iceHot, vis * left));
         return true;
       });
     }
 
     // Names and tool calls, near side only. Higher ranks claim room first; the rest fade out.
-    function drawLabels(ctx, scene, points, u) {
-      const { safe } = scene;
+    function drawLabels(ctx, scene, points, u, m) {
+      const { safe, zoom = 1 } = scene;
       // most frames have nothing to write
       if (!scene.nodes.some(n => n.label || (n.s.globe.tool && scene.time - n.s.globe.toolAt < 1.6))) {
         for (const n of scene.nodes) n.s.globe.label = 0;
@@ -554,6 +618,12 @@
         const p = points[i], r = (!node.depth ? 30 : marker ? 24 : 12) * u;
         return !node.depth || marker || p.z > 0 ? [{ x: p.x - r, y: p.y - r, w: r * 2, h: r * 2 }] : [];
       });
+      // While somebody is waited for, the host writes the words and the clock just below the core.
+      const H = safe.h, coreX = safe.x + safe.w / 2, coreY = safe.y + H * 0.505;
+      const clockAt = m.state === 'waiting' &&
+        { x: coreX - H * 0.17, y: coreY + H * 0.015 / zoom, w: H * 0.34, h: H * (0.21 - 0.015 / zoom) };
+      const hits = (c, o) => c.x < o.x + o.w && c.x + c.w > o.x && c.y < o.y + o.h && c.y + c.h > o.y;
+      if (clockAt) boxes.push(clockAt);
       for (const { node, s, p, rank, toolOn, tool, alert } of list) {
         const raw = toolOn ? s.tool : node.label || '';
         const text = raw.length > 22 ? raw.slice(0, 21) + '…' : raw;
@@ -568,13 +638,14 @@
         const below = [p.x - width / 2, p.y + (node.depth ? gap : 32 * u)], above = [p.x - width / 2, p.y - gap - height];
         const spots = (!node.depth ? [below, above] : s.side > 0 ? [right, left, below, above] : [left, right, below, above])
           .map(([x, y]) => ({ x: clamp(x, 2, scene.w - width - 2), y, w: width, h: height }));
-        const clear = c => !boxes.some(o => c.x < o.x + o.w && c.x + c.w > o.x && c.y < o.y + o.h && c.y + c.h > o.y);
+        const clear = c => !boxes.some(o => hits(c, o));
         const open = rank < 9 ? spots.find(c => c.y > top && c.y + c.h < bottom && clear(c)) : null;
         const free = !!open || (alert && spots[0].y > top && spots[0].y + height < bottom);
         const { x, y } = open || spots[0];
+        if (clockAt && hits({ x, y, w: width, h: height }, clockAt)) { s.label = 0; continue; }
         if (free) boxes.push({ x, y, w: width, h: height });
         s.label = clamp(s.label + (free ? 1 : -1) * scene.dt * 4);
-        if (scene.dt === 0 || toolOn) s.label = free ? 1 : 0;
+        if (toolOn || (scene.dt === 0 && !s.label)) s.label = free ? 1 : 0;   // a still frame cannot fade one in, so it shows at once
         let alpha = s.label * (alert || !node.depth ? 1 : visibility(p.z));
         if (toolOn) alpha *= clamp(1 - (tool - 1.2) / 0.4);
         if (alpha <= 0.02) continue;
@@ -598,24 +669,40 @@
       };
     }
 
-    // the glow of the air round the globe and its bright rim never move: one picture of them
-    function drawHalo(ctx, cx, cy, rim, u) {
-      const scale = ctx.getTransform().a || 1, half = Math.ceil(rim * 1.14) + 2;
-      const key = `${rim.toFixed(2)}|${scale}`;
-      if (key !== haloKey) {
-        haloKey = key;
-        halo = offscreen(Math.ceil(half * 2 * scale), Math.ceil(half * 2 * scale));
-        const g = halo.getContext('2d');
+    // the glow of the air round the globe and its bright rim: one picture of them in each colour
+    function haloImage(rim, u, scale, amber) {
+      const half = Math.ceil(rim * 1.14) + 2, key = `${rim.toFixed(2)}|${scale}`;
+      let halo = halos[amber];
+      if (!halo || halo.key !== key) {
+        halo = halos[amber] = offscreen(Math.ceil(half * 2 * scale), Math.ceil(half * 2 * scale));
+        halo.key = key;
+        const g = halo.getContext('2d'), ice = tint(T.ice, amber), deep = tint(T.iceDeep, amber);
         g.scale(halo.width / (half * 2), halo.height / (half * 2));
         const air = g.createRadialGradient(half, half, rim * 0.6, half, half, rim * 1.14);
-        air.addColorStop(0, T.alpha(T.iceDeep, 0));
-        air.addColorStop(0.77, T.alpha(T.iceDeep, 0.3));
-        air.addColorStop(1, T.alpha(T.iceDeep, 0));
+        air.addColorStop(0, T.alpha(deep, 0));
+        air.addColorStop(0.77, T.alpha(deep, 0.3));
+        air.addColorStop(1, T.alpha(deep, 0));
         circle(g, half, half, rim * 1.14, air);
-        circle(g, half, half, rim, null, T.alpha(T.ice, 0.16), 7 * u);        // the luminous rim
-        circle(g, half, half, rim, null, T.alpha(T.ice, 0.72), 1.4 * u);
+        circle(g, half, half, rim, null, T.alpha(ice, 0.16), 7 * u);        // the luminous rim
+        circle(g, half, half, rim, null, T.alpha(ice, 0.72), 1.4 * u);
       }
-      ctx.drawImage(halo, cx - half, cy - half, half * 2, half * 2);
+      return halo;
+    }
+    function drawHalo(ctx, cx, cy, rim, u, m) {
+      const scale = ctx.getTransform().a || 1, half = Math.ceil(rim * 1.14) + 2;
+      for (const [amber, share] of [[0, 1 - m.warm], [1, m.warm]]) {
+        if (!share) continue;
+        const halo = haloImage(rim, u, scale, amber);
+        ctx.globalAlpha = share * Math.min(1, m.glow);
+        ctx.drawImage(halo, cx - half, cy - half, half * 2, half * 2);
+        if (m.glow !== 1) {   // brighter than the picture itself: what is over is added on top
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.globalAlpha = share * Math.max(0, m.glow - 1);
+          ctx.drawImage(halo, cx - half, cy - half, half * 2, half * 2);
+          ctx.globalCompositeOperation = 'source-over';
+        }
+      }
+      ctx.globalAlpha = 1;
     }
 
     function frame(ctx, scene) {
@@ -628,22 +715,24 @@
       const clear = Math.min(cy - (safe.y + safe.h * 0.14), safe.y + safe.h * 0.88 - cy);  // between HUD bands
       const stretch = { x: clamp(scene.w * 0.48 / R, 1.02, 1.25), y: clamp(clear / (R * 0.95), 1.08, 1.5) };
 
+      const m = read(scene);
       prepare(nodes, stretch);
-      readEvents(scene);
+      readEvents(scene, m);
       replayEnding(scene);
-      coreBump *= Math.exp(-scene.dt * 3);
+      coreBump = coreBump < 0.01 ? 0 : coreBump * Math.exp(-scene.dt * 3);
       const pinned = scene.pinned?.s.globe;
       if (still) spin = STILL;
       else if (pinned) spin += (scene.pinned.depth ? facing(pinned.dir, spin) : 0) * (1 - Math.exp(-scene.dt * 3));
-      else spin += scene.dt * TURN;
+      else spin += (m.clocks.turn - turned) * TURN;
+      turned = m.clocks.turn;
 
-      rain(ctx, scene.w, scene.h, Math.round(15 * clamp(u, 0.75, 1.4)), scene.dt, still,
+      rain(ctx, scene.w, scene.h, Math.round(15 * clamp(u, 0.75, 1.4)), RAIN_MOVES ? m.clocks.rain : 0,
         scene.power === 'lite' ? 1 : 2, `${cx}|${cy}|${R}|${safe.y}|${safe.h}`, hush(cx, cy, R * 1.05, safe, scene.h));
       const project = projector(cx, cy, R, spin);
-      drawHalo(ctx, cx, cy, rim, u);
+      drawHalo(ctx, cx, cy, rim, u, m);
 
       wireBands(project);
-      drawWire(ctx, 0, 4, 0.8 * u);
+      drawWire(ctx, 0, 4, 0.8 * u, m.warm);
 
       const pulseAge = pulseAt === null ? -1 : (scene.time - pulseAt) / 1.6;
       const front = ease(pulseAge) * Math.max(stretch.x, stretch.y) * 1.08;
@@ -660,26 +749,26 @@
         if (node === root) return;
         const p = points[i];
         const mid = project(node.s.globe.path[8]);
-        items.push({ z: mid.z, draw: () => drawLink(ctx, node, scene, place, u) });
+        items.push({ z: mid.z, draw: () => drawLink(ctx, node, scene, place, u, m) });
         if (node.status === 'waiting' || node.status === 'failed') alerts.push({ node, p });
-        else items.push({ z: p.z + 0.001, draw: () => drawNode(ctx, node, p, scene, u, pulseOn(node)) });
+        else items.push({ z: p.z + 0.001, draw: () => drawNode(ctx, node, p, scene, u, pulseOn(node), m) });
       });
       items.sort((a, b) => a.z - b.z);
       let i = 0;
       while (i < items.length && items[i].z < 0) items[i++].draw();
-      if (root) drawCore(ctx, scene, cx, cy, u, pulseAge >= 0 && pulseAge < 1 ? 1 - pulseAge : 0);
-      drawWire(ctx, 4, 8, 0.9 * u);
+      if (root) drawCore(ctx, scene, cx, cy, u, pulseAge >= 0 && pulseAge < 1 ? 1 - pulseAge : 0, m);
+      drawWire(ctx, 4, 8, 0.9 * u, m.warm);
       while (i < items.length) items[i++].draw();
-      drawDrops(ctx, scene, place, u);
+      drawDrops(ctx, scene, place, u, m);
 
       if (!still && pulseAge >= 0 && pulseAge < 1 && front > 0) {
-        circle(ctx, cx, cy, front * R, null, rgba(T.ice, 0.55 * (1 - pulseAge)), (1.5 + 3 * (1 - pulseAge)) * u);
+        circle(ctx, cx, cy, front * R, null, rgba(tint(T.ice, m.warm), 0.55 * (1 - pulseAge)), (1.5 + 3 * (1 - pulseAge)) * u);
       }
 
       // Waiting and failed go on top, at full strength, wherever they are on the globe.
-      for (const { node, p } of alerts) drawNode(ctx, node, p, scene, u, pulseOn(node));
-      if (root) drawRootEnd(ctx, scene, root, cx, cy, u);
-      drawLabels(ctx, scene, points, u);
+      for (const { node, p } of alerts) drawNode(ctx, node, p, scene, u, pulseOn(node), m);
+      if (root) drawRootEnd(ctx, scene, root, cx, cy, u, m);
+      drawLabels(ctx, scene, points, u, m);
     }
 
     return { frame, reset };

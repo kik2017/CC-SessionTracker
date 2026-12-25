@@ -1,7 +1,10 @@
 // Show style "Brain with dendrites": the root is a brain made of light, every other node is a nerve
-// branch that grows out of it and ends in a synapse bulb. Contract: SCHEMA.md sections 4 and 6.
-// The brain itself is always ice. A branch carries its agent's colour, faintly; the bulb shows the tool in
-// its core and the state on its rim. With a node pinned, its branches home are lit and the rest stands back.
+// branch that grows out of it and ends in a synapse bulb. Contract: SCHEMA.md sections 4, 6, 9.7 and 9.12.
+// The brain is ice, and turns to the waiting colour while somebody is waited for. It moves only while
+// something works; at idle a live view keeps one slow heartbeat, a resting animation. Light travels a
+// branch only for something its node really did. A branch carries its agent's colour, faintly; the bulb
+// shows the tool in its core and the state on its rim. With a node pinned, its branches home are lit and
+// the rest stands back.
 (() => {
   const T = window.ShowTheme;
   // Everything is laid out in design units on a 900 x 1600 sheet that is scaled onto scene.safe.
@@ -15,6 +18,15 @@
     wide: { bs: 392, reach: 790, stretch: 1.9, bulk: 1.4 },
   };
   const GROW = 0.4, SEG = 22, TAU = Math.PI * 2;
+  const PULSE = 0.9;                                        // seconds for a tool call's pulse to run home
+  // How much of its working pace each ambient motion keeps while nothing is working, in a live view:
+  // 0 holds it still.
+  const IDLE_ROCK = 0;       // the bulbs and branches bobbing and rocking
+  const IDLE_SWAY = 0;       // the two layers of the brain sliding against each other
+  const IDLE_BREATH = 0;     // the brain swelling and the glow of working bulbs
+  const HEART_PERIOD = 4;    // the resting glow at idle: seconds a beat
+  const HEART_DEPTH = 0.2;   // and how far it rises and falls; 0 is a steady glow
+  const PACE = { rock: IDLE_ROCK, sway: IDLE_SWAY, breath: IDLE_BREATH };
 
   // Side view facing left, in units of the half width.
   const OUTLINE = [[-.98,.08],[-.99,-.12],[-.92,-.32],[-.79,-.49],[-.60,-.63],[-.35,-.72],[-.05,-.75],[.25,-.72],
@@ -50,6 +62,40 @@
     const x = rgb(a), y = rgb(b);
     return '#' + x.map((v, i) => Math.round(lerp(v, y[i], t)).toString(16).padStart(2, '0')).join('');
   };
+
+  const approach = (from, to, step) => (from === undefined ? to : from + clamp(to - from, -step, step));
+  // what each ice becomes while somebody is waited for, and the colour part of the way there
+  const WARM = { [T.ice]: T.status.waiting, [T.iceHot]: mix(T.status.waiting, T.iceHot, 0.5), [T.iceDeep]: mix(T.status.waiting, T.bg, 0.45) };
+  const tint = (ice, warm) => (warm ? mix(ice, WARM[ice], warm) : ice);
+
+  // What the scene says is going on (SCHEMA.md 9.7 and 9.12), eased so that nothing snaps.
+  // Every ambient motion reads one of `clocks`, which run while something works and hold their places
+  // otherwise. `warm` is how far the centrepiece has turned to the waiting colour; `glow` is what its glow
+  // is multiplied by: the slow pulse of a wait with nothing working, or the heartbeat of a live view at idle.
+  function mood() {
+    let state = null, busy = false, go = 0, warm = 0, beat = 0, heart = 0;
+    const clocks = { rock: 0, sway: 0, breath: 0 };
+    return (scene) => {
+      const { totals, time, dt, reducedMotion: still, finale } = scene;
+      const told = scene.state ?? (totals.waiting ? 'waiting' : totals.working ? 'working' : 'idle');
+      const first = state === null;
+      if (told !== 'offline' || first) {   // offline changes nothing: what was there is held
+        state = told !== 'offline' ? told : totals.waiting ? 'waiting' : 'idle';
+        busy = state === 'working' || (state === 'waiting' && totals.working > 0);
+      }
+      const stalled = state === 'waiting' && !busy;
+      const step = first ? 1 : dt / 0.5;
+      go = approach(go, busy && !finale && !still ? 1 : 0, step);
+      warm = approach(warm, state === 'waiting' ? 1 : 0, step);
+      beat = approach(beat, stalled && !finale && !still ? 1 : 0, step);
+      heart = approach(heart, state === 'idle' && scene.mode !== 'replay' && !still ? 1 : 0, step);
+      for (const name in PACE) clocks[name] += dt * (go + heart * PACE[name]);
+      const glow = 1 + 0.28 * beat * Math.sin(time * TAU / 2.8) + HEART_DEPTH * heart * Math.sin(time * TAU / HEART_PERIOD);
+      return { state, stalled, clocks, glow, warm: Math.round(warm * 12) / 12, atRest: state === 'idle' || !!finale };
+    };
+  }
+  // light travels to or from a node only if something there can be going on
+  const travels = (node, scene, m) => !scene.reducedMotion && !m.stalled && node.status !== 'waiting';
 
   // A smooth curve through the control points, resampled roughly every `step`.
   function spline(pts, step, closed) {
@@ -186,7 +232,8 @@
   }
 
   function create() {
-    let flashes = [], drops = [], gen = 0, endAt = null, busyAt = 0;
+    let flashes = [], drops = [], pulses = [], gen = 0, endAt = null, busyAt = 0;
+    let read = mood(), lifeNow, rocked = 0;
     const sprites = new Map(), layers = new Map();
     const outline = new Float32Array((SEG + 2) * 4);    // one branch at a time: x, y, half width x and y
 
@@ -203,8 +250,9 @@
       return c;
     }
 
-    function brainLayers(res) {
-      const key = res.toFixed(2);
+    function brainLayers(res, amber) {
+      const key = `${res.toFixed(2)} ${amber}`;
+      const ice = tint(T.ice, amber), iceHot = tint(T.iceHot, amber), iceDeep = tint(T.iceDeep, amber);
       let pair = layers.get(key);
       if (pair) return pair;
       if (layers.size > 8) layers.clear();
@@ -221,15 +269,15 @@
         };
         if (layer === 1) {
           const fill = g.createRadialGradient(-REF * .2, -REF * .3, 0, 0, 0, REF * 1.1);
-          fill.addColorStop(0, T.alpha(T.ice, .17));
-          fill.addColorStop(1, T.alpha(T.iceDeep, .06));
+          fill.addColorStop(0, T.alpha(ice, .17));
+          fill.addColorStop(1, T.alpha(iceDeep, .06));
           g.fillStyle = fill;
           trace(edge, true);
           g.fill();
           const lit = g.createLinearGradient(0, -REF * .75, 0, REF * .85);   // lit from above
-          lit.addColorStop(0, T.iceHot);
-          lit.addColorStop(.35, T.ice);
-          lit.addColorStop(1, T.iceDeep);
+          lit.addColorStop(0, iceHot);
+          lit.addColorStop(.35, ice);
+          lit.addColorStop(1, iceDeep);
           g.strokeStyle = lit;
           g.lineCap = g.lineJoin = 'round';
           for (const [width, alpha] of [[13, .07], [2.6, .34]]) {
@@ -250,7 +298,7 @@
           g.globalAlpha = Math.min(1, d.a);
           const s = d.size * 3.4;
           const depth = Math.round(clamp(d.y / REF + .35) * 6) / 6;          // a few shades, few sprites
-          g.drawImage(glowSprite(layer ? mix(T.ice, T.iceHot, .35) : mix(T.ice, T.iceDeep, depth)), d.x - s, d.y - s, s * 2, s * 2);
+          g.drawImage(glowSprite(layer ? mix(ice, iceHot, .35) : mix(ice, iceDeep, depth)), d.x - s, d.y - s, s * 2, s * 2);
         }
         return c;
       });
@@ -272,10 +320,15 @@
       const endpoint = (node, x, y, radius, alpha) => {
         ctx.globalCompositeOperation = 'source-over';
         const r = Math.max(radius, T.least(scene, node) / k);
-        node.rim = T.node(ctx, node, x, y, r, { time, still, alpha }) * k;
+        node.rim = T.node(ctx, node, x, y, r, { time, still: still || m.atRest, alpha }) * k;
       };
 
       if (!(k > 0)) return;
+      const m = read(scene), { warm } = m;
+      const rush = m.state === 'idle' ? 2 : 1;            // at idle, what is still on its way hurries home
+      const faded = m.stalled ? 1 - warm : 1;             // a wait with nothing working takes it away
+      // a flash in the brain is ice; only when nothing at all is working does it take the waiting colour
+      const flashHue = (colour) => (m.stalled ? tint(colour, warm) : colour);
       ctx.save();
       ctx.translate(safe.x, safe.y);
       ctx.scale(k, k);
@@ -325,35 +378,49 @@
         flashes.push({ x, y, color, strength, radius, at: time });
         if (flashes.length > 14) flashes.shift();
       };
-      const spot = (r = Math.random) => dots[Math.floor(r() * dots.length)];
+      // where a node's branch leaves the brain, as onBrain takes it; the root is the middle
+      const joins = (node) => {
+        let n = node;
+        while (n.depth > 1) n = n.parent;
+        if (!n.depth) return [0, 0];
+        const from = n.s.brain.curve[0];
+        return [(from.x - BX) / q, (from.y - BY) / q];
+      };
       for (const e of scene.events || []) {
         const node = e.node, st = node && node.s.brain;
         if (!st) continue;
+        const travel = travels(node, scene, m);
         if (e.type === 'spawn') {
           busyAt = time;
-          if (node.depth) st.growAt = still ? time - GROW : Math.max(time, (node.parent.s.brain.growAt || 0) + GROW);
-          const d = spot();
-          onBrain(d.x, d.y, T.iceHot, .7, 130);
+          if (node.depth) st.growAt = travel ? Math.max(time, (node.parent.s.brain.growAt || 0) + GROW) : time - GROW;
+          // a branch from the brain flashes where it leaves it; a deeper one only lights its own bulb
+          if (node.depth < 2) onBrain(...joins(node), T.iceHot, .7, 130);
         } else if (e.type === 'tool') {
           st.toolAt = time;
           st.tool = e.tool;
-          if (!node.depth) { const d = spot(); onBrain(d.x, d.y, T.iceHot, .9, 145); }
+          if (!node.depth) onBrain(0, 0, T.iceHot, .9, 145);
+          else if (travel && pulses.length < 40) pulses.push({ node, age: 0 });
         } else if (e.type === 'tokens') {
-          if (!node.depth) { const d = spot(); onBrain(d.x, d.y, T.ice, .8, 115); continue; }
-          if (still) st.flashAt = time;
-          const count = clamp(Math.round(Math.sqrt(e.amount) / 45), 1, 7);
-          for (let i = 0; i < count && drops.length < 100; i++) {
-            const d = spot();
-            drops.push({ node, at: time + (still ? 0 : i * .09 + Math.random() * .05), tx: d.x, ty: d.y });
+          if (!node.depth) { onBrain(0, 0, T.ice, .8, 115); continue; }
+          if (!travel) {
+            st.flashAt = time;
+            if (still) onBrain(...joins(node), T.ice, .55, 80);
+            continue;
           }
+          const count = clamp(Math.round(Math.sqrt(e.amount) / 45), 1, 7);
+          for (let i = 0; i < count && drops.length < 100; i++) drops.push({ node, age: -i * .09 });
         }
       }
 
-      const rock = still ? 0 : Math.sin(time * .21), bob = still ? 0 : Math.sin(time * .16);
+      const rock = still ? 0 : Math.sin(m.clocks.rock * .21), bob = still ? 0 : Math.sin(m.clocks.rock * .16);
+      const advanced = m.clocks.rock - rocked;
+      rocked = m.clocks.rock;
       for (const node of nodes) {
         const st = node.s.brain;
         if (node.status !== st.status) { st.status = node.status; st.statusAt = time; busyAt = time; }
-        st.rock += ((st.status === 'waiting' ? 0 : 1) - st.rock) * Math.min(1, scene.dt * 3);
+        st.work = approach(st.work, st.status === 'working' ? 1 : 0, scene.dt * 2);
+        // a waiting bulb settles to its place; like everything that drifts, only while the rest is moving
+        st.rock += ((st.status === 'waiting' ? 0 : 1) - st.rock) * Math.min(1, advanced * 3);
         st.ox = rock * st.z * 15 * st.rock;
         st.oy = bob * st.z * 6 * st.rock;
         st.size = 1 + st.z * .12;
@@ -394,9 +461,10 @@
       const busyBelow = nodes.some((n) => n.depth && n.status === 'working');
       const rootStatus = !root ? 'idle' : root.status === 'idle' && busyBelow ? 'working' : root.status;
       // how lively the brain is: the hue never changes, only the light in it
-      const life = { working: 1, waiting: .55, idle: .35, done: .65, failed: .45 }[rootStatus] ?? .35;
+      const life = lifeNow = approach(lifeNow, { working: 1, waiting: .55, idle: .35, done: .65, failed: .45 }[rootStatus] ?? .35, scene.dt * 1.2);
       ctx.globalCompositeOperation = 'lighter';
-      glow(BX, BY, 500, T.ice, .06 + life * .09);
+      // the wide glow is faint, so it swells by more than the brain in front of it
+      glow(BX, BY, 500, tint(T.ice, warm), (.06 + life * .09) * (1 + 2.2 * (m.glow - 1)));
 
       // branches
       ctx.lineCap = ctx.lineJoin = 'round';
@@ -409,7 +477,8 @@
         const passing = wave < 0 ? 0 : Math.max(0, 1 - Math.abs(wave - Math.hypot(st.x - BX, st.y - BY)) / 130);
         const lit = s === 'done' ? afterglow * .25 + passing * .5 : 0;
         const pinned = node.lit || 0, back = 1 - .7 * (node.dim || 0);
-        const alpha = lerp({ working: .6, waiting: .5, done: .42, failed: .34, idle: .32 }[s] ?? .32, .95, pinned) * (1 + st.z * .12);
+        st.str = approach(st.str, { working: .6, waiting: .5, done: .42, failed: .34, idle: .32 }[s] ?? .32, scene.dt * .6);
+        const alpha = lerp(st.str, .95, pinned) * (1 + st.z * .12);
         const upto = st.g * SEG, last = Math.floor(upto);
         let n = 0;
         for (; n <= last; n++) {
@@ -451,21 +520,27 @@
       }
 
       // the brain
-      const breath = still ? 0 : Math.sin(time * (rootStatus === 'working' ? 1.25 : .7));
-      const calm = rootStatus === 'waiting' || still ? 0 : breath;
+      const breath = still ? 0 : Math.sin(m.clocks.breath * 1.25);
+      const calm = rootStatus === 'waiting' ? breath * (1 - warm) : breath;   // a waiting root holds its breath
       const zoom = q * (1 + calm * .012), size = REF * 2.4 * zoom;
-      brainLayers(res * q).forEach((img, layer) => {
-        ctx.globalAlpha = Math.min(1, .62 + life * .3 + calm * .08);
-        const sway = (layer ? 1 : -1) * (rs ? rs.rock : 1);
-        ctx.drawImage(img, BX - size / 2 + rock * sway * 7, BY - size / 2 + bob * sway * 3, size, size);
-      });
+      const slide = still ? 0 : Math.sin(m.clocks.sway * .21), lift = still ? 0 : Math.sin(m.clocks.sway * .16);
+      const body = (.62 + life * .3 + calm * .08) * (1 + .5 * (m.glow - 1));
+      for (const [amber, share] of [[0, 1 - warm], [1, warm]]) {
+        if (!share) continue;
+        brainLayers(res * q, amber).forEach((img, layer) => {
+          ctx.globalAlpha = Math.min(1, body) * share;
+          const sway = (layer ? 1 : -1) * (rs ? rs.rock : 1);
+          ctx.drawImage(img, BX - size / 2 + slide * sway * 7, BY - size / 2 + lift * sway * 3, size, size);
+        });
+      }
       flashes = flashes.filter((f) => time - f.at < .7);
       for (const f of flashes) {
         const age = (time - f.at) / .7, a = f.strength * (1 - age) * (still ? .7 : Math.min(1, age * 7));
-        glow(BX + f.x * q, BY + f.y * q, f.radius * 1.2, f.color, a * .35);
+        const color = flashHue(f.color);
+        glow(BX + f.x * q, BY + f.y * q, f.radius * 1.2, color, a * .35);
         for (let i = 0; i < dots.length; i += lite ? 4 : 2) {
           const d = dots[i], dist = Math.hypot(d.x - f.x, d.y - f.y);
-          if (dist < f.radius) glow(BX + d.x * zoom, BY + d.y * zoom, d.size * 4, f.color, a * (1 - dist / f.radius) * 1.4);
+          if (dist < f.radius) glow(BX + d.x * zoom, BY + d.y * zoom, d.size * 4, color, a * (1 - dist / f.radius) * 1.4);
         }
       }
       if (endAt !== null) {
@@ -473,28 +548,31 @@
         const whole = still ? Math.max(0, 1 - age / .8) : 0;
         for (let i = 0; i < dots.length; i += lite ? 2 : 1) {
           const d = dots[i], near = still ? whole : Math.max(0, 1 - Math.abs(wave - Math.hypot(d.x, d.y) * q) / 100);
-          if (near) glow(BX + d.x * q, BY + d.y * q, d.size * 4.5, T.iceHot, near * .9);
+          if (near) glow(BX + d.x * q, BY + d.y * q, d.size * 4.5, tint(T.iceHot, warm), near * .9);
         }
       }
 
-      // small pulses heading home from every working node
-      if (!still) {
-        for (const node of nodes) {
-          const st = node.s.brain;
-          if (!node.depth || st.status !== 'working' || st.g < 1) continue;
-          const t = 1 - ((time / 2.4 + st.phase / TAU) % 1), a = Math.sin(Math.PI * t);
-          const [x, y] = along(node, t);
-          glow(x, y, 17 * st.size, T.ice, a * .95);
-          glow(x, y, 6, T.iceHot, a);
-        }
-      }
+      // one pulse home for each tool call of a node
+      pulses = pulses.filter((pulse) => {
+        if (!faded) return false;
+        if (!m.stalled) pulse.age += scene.dt * rush;
+        const t = 1 - pulse.age / PULSE, st = pulse.node.s.brain;
+        if (t <= 0) return false;
+        const a = Math.sin(Math.PI * t) * faded;
+        const [x, y] = along(pulse.node, t);
+        glow(x, y, 17 * st.size, T.ice, a * .95);
+        glow(x, y, 6, T.iceHot, a);
+        return true;
+      });
 
       // token droplets travelling up the branches into the brain
       drops = drops.filter((drop) => {
-        if (time < drop.at) return true;
-        const p = (time - drop.at) / (still ? 1e-3 : .5), levels = drop.node.depth;
-        if (p >= levels + .6) {
-          onBrain(drop.tx, drop.ty, T.ice, .55, 80);
+        if (!faded) return false;
+        if (!m.stalled) drop.age += scene.dt * rush;
+        if (drop.age < 0) return true;
+        const p = drop.age / .5, levels = drop.node.depth;
+        if (p >= levels + .4) {
+          onBrain(...joins(drop.node), T.ice, .55, 80);
           return false;
         }
         for (const [lag, radius, a] of [[.16, 8, .2], [.08, 11, .4], [0, 16, .85]]) {
@@ -503,13 +581,13 @@
           for (let i = 0; i < Math.floor(gone) && n.depth > 1; i++) n = n.parent;
           let x, y;
           if (gone < levels) [x, y] = along(n, 1 - (gone % 1));
-          else {
-            const f = (gone - levels) / .6, from = along(n, 0);
-            x = lerp(from[0], BX + drop.tx * q, f);
-            y = lerp(from[1], BY + drop.ty * q, f);
+          else {                                          // a little way in, where its branch joins
+            const f = (gone - levels) * .5, from = along(n, 0);
+            x = lerp(from[0], BX, f);
+            y = lerp(from[1], BY, f);
           }
-          glow(x, y, radius * 1.1, T.copper, a);           // tokens, so copper
-          if (!lag) glow(x, y, 4.5, T.iceHot, .8);
+          glow(x, y, radius * 1.1, T.copper, a * faded);   // tokens, so copper
+          if (!lag) glow(x, y, 4.5, T.iceHot, .8 * faded);
         }
         return true;
       });
@@ -526,7 +604,7 @@
         const born = time - st.growAt - GROW;
         if (born < .8) {                                // one soft shockwave as the bulb lights
           glow(x, y, r * 5, T.iceHot, (1 - born / .8) * .7);
-          if (!still) {
+          if (travels(node, scene, m)) {
             ctx.globalAlpha = (1 - born / .8) * .5;
             ctx.strokeStyle = T.ice;
             ctx.lineWidth = 2;
@@ -534,8 +612,10 @@
             ctx.stroke();
           }
         }
+        // a bulb that has just stopped working lets its glow go rather than dropping it
+        if (s === 'idle' && st.work > 0) glow(x, y, r * 3.6, T.status.working, .45 * st.work * bright);
         if (s === 'working') {
-          const b = still ? 0 : Math.sin(time * 1.7 + st.phase);
+          const b = still ? 0 : Math.sin(m.clocks.breath * 1.7 + st.phase);
           glow(x, y, r * (3.6 + b * .5), hue, (.45 + b * .16) * bright);
         } else if (s === 'waiting') {
           disc = r * .86;
@@ -563,11 +643,11 @@
       const rootDisc = 17 * L.bulk;
       if (root) {
         ctx.globalCompositeOperation = 'lighter';
-        glow(BX, BY, rootDisc * 3.4, T.iceHot, .5 * life);
+        glow(BX, BY, rootDisc * 3.4, tint(T.iceHot, warm), .5 * life * m.glow);
         endpoint(root, BX, BY, rootDisc, .97);
       }
       if (own === 'waiting') {
-        ctx.globalAlpha = still ? .9 : .65 + .3 * Math.sin(time * TAU / 2.8);
+        ctx.globalAlpha = still || m.atRest ? .9 : .65 + .3 * Math.sin(time * TAU / 2.8);
         ctx.strokeStyle = ctx.fillStyle = T.status.waiting;
         ctx.lineWidth = 4;
         arc(-.4 * Math.PI, 1.4 * Math.PI);
@@ -581,12 +661,18 @@
 
       // labels: the busiest nodes choose first; one that would overlap another is left out
       const taken = [], fs = Math.max((nodes.length > 24 ? 19 : 22) * L.bulk, 9 / k);
+      // While somebody is waited for, the host writes the words and the clock just below the core, which
+      // is its own: the point the style is magnified about.
+      const tall = safe.h / k, coreAt = tall * .505;
+      const clockAt = m.state === 'waiting'
+        && { left: BX - tall * .17, right: BX + tall * .17, top: coreAt + tall * .015 / mag, bottom: coreAt + tall * .21 };
       const text = (str, x, y, px, color, alpha, spacing = 0) => {
         if (!str) return true;                          // names are off: draw nothing
         ctx.font = `600 ${px}px system-ui, "Segoe UI", sans-serif`;
         ctx.letterSpacing = `${spacing}px`;
         const half = ctx.measureText(str).width / 2;
         const bound = L.reach * fx + 55, cx = clamp(x, BX - bound + half, BX + bound - half);
+        if (clockAt && cx + half > clockAt.left && cx - half < clockAt.right && y + px * .6 > clockAt.top && y - px * .6 < clockAt.bottom) return false;
         if (taken.some((t) => Math.abs(t.x - cx) < t.half + half + 6 && Math.abs(t.y - y) < px)) return false;
         taken.push({ x: cx, y, half });
         ctx.globalAlpha = alpha;
@@ -626,7 +712,7 @@
       ctx.restore();
     }
 
-    return { frame, reset() { gen++; flashes = []; drops = []; endAt = null; } };
+    return { frame, reset() { gen++; flashes = []; drops = []; pulses = []; endAt = null; read = mood(); lifeNow = undefined; rocked = 0; } };
   }
 
   Show.register({ id: 'brain', name: 'Brain with dendrites', create });
