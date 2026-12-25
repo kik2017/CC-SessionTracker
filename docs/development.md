@@ -123,5 +123,10 @@ To try a package, unpack it outside the project and run `node scripts/smoke.mjs 
 Pushing a tag that matches the version in `package.json`, such as `v0.2.0`, builds the packages and
 attaches them, with `SHA256SUMS.txt`, to a GitHub release.
 
+The release's notes are that version's entry in `CHANGELOG.md`, written out by
+`scripts/release-notes.mjs`, so add the entry before you tag: with no entry the release stops before
+anything is published. What was checked on real machines is not in the changelog. Add it to the
+release page by hand afterwards.
+
 The GitHub Actions in `.github/workflows/` are pinned to major version tags (such as
 `actions/checkout@v7`), not to commit ids.
