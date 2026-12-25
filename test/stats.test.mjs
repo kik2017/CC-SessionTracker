@@ -217,7 +217,7 @@ test('a wait cut by a downtime is not counted again, and the next question is a 
   w.ask(700, 'a');
   list = w.list(760);
   assert.deepEqual(list.wait, { ms: 90_000, count: 2, longestMs: 60_000, open: true, openSince: w.at(700) });
-  assert.equal(w.state.nodes.get('s:a').waitingSince, w.at(10), 'the node\'s own clock is as in 0.2');
+  assert.equal(w.state.nodes.get('s:a').waitingSince, w.at(700), 'and the node\'s clock starts with it');
   w.done(800, 'a');
   assert.equal(w.list(900).wait.ms, 130_000);
 });
