@@ -1993,8 +1993,9 @@ throttled to about one frame a second the heartbeat takes about 16 s, not 4.
 the headline and foot figures, the node marks and rings, each centrepiece, each panel. For each:
 what drives it, and what the tracker cannot know. `public/lights.html` shows that file in the
 app's own look, reading `/lights.md` and turning its headings, paragraphs, lists, tables, bold and
-code into HTML with a small routine of its own (no library). The Show toolbar links to `/lights`
-as `What each light means`, opened in a new tab, and the README links to the file.
+code into HTML with a small routine of its own (no library). The `?` menu in the header
+links to `/lights` as `What each light means`, opened in a new tab, and the README links to the
+file. The Show toolbar carries no link to it: the page is the reference, not a step on the way.
 
 ### 9.14 Not in this round
 

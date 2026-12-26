@@ -2057,7 +2057,6 @@ const CSS = `
 .showbar .seg button:first-of-type { border-radius: 5px 0 0 5px; margin-left: 0; }
 .showbar .seglabel { color: var(--muted); }
 .showbar .perf { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; min-width: 15.5em; }
-.showbar .lights { color: inherit; text-underline-offset: 3px; }
 .showbar .seg button:last-of-type { border-radius: 0 5px 5px 0; }
 .showbar button[aria-pressed="true"] { background: var(--text); color: var(--bg); border-color: var(--text); font-weight: 600; }
 .showbar button.primary { background: ${T.ice}; border-color: ${T.ice}; color: ${T.bg}; font-weight: 600; }
@@ -2147,8 +2146,7 @@ function mount(container) {
   };
   const seg = (title, ...buttons) => element('span', { className: 'seg', title }, ...buttons);
   // the gear: what is set once and then left alone
-  const lights = element('a', { className: 'lights', href: '/lights', target: '_blank', rel: 'noopener', textContent: 'What each light means' });
-  const settings = group('Settings', element('span', { className: 'seglabel', textContent: 'Power' }), seg('', ...powers.map(([, b]) => b)), perfText, lights);
+  const settings = group('Settings', element('span', { className: 'seglabel', textContent: 'Power' }), seg('', ...powers.map(([, b]) => b)), perfText);
   settings.className = '';
   settings.id = 'showSettings';
   settings.hidden = true;

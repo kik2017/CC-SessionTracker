@@ -550,8 +550,8 @@ Claude Code is new enough (see [What installation changes](#what-installation-ch
 
 A third tab made for screenshots and short clips to post. It draws one tree at a time.
 [What each light means](docs/what-each-light-means.md) says what drives each part of the picture and what
-the tracker cannot know. The app shows the same page at `/lights`, linked from the `?` button and the
-Show tab's gear menu.
+the tracker cannot know. The app shows the same page at `/lights`, linked from the `?` button in the
+header.
 
 - **The waiting clock:** while a session in the tree waits for you, the centrepiece turns yellow under
   `WAITING FOR A HUMAN` with a clock. The foot shows the total, such as
